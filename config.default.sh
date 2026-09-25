@@ -176,7 +176,7 @@ RSYNC_PROTECT_ALL_LOCAL=false
 
 # BYPASS TRASH PATTERNS
 # ----------------------
-# Files whose resolved absolute path matches a bypass pattern are permanently
+# Files whose operand absolute path matches a bypass pattern are permanently
 # deleted (/bin/rm) instead of going to ai-trash. That is for paths with zero
 # recovery value, so tool churn does not bloat the trash the way it did on a
 # profiled host where one AI tool's ephemeral snapshots were 90.4% of every

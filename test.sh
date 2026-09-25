@@ -213,7 +213,7 @@ item="$TEST_TRASH/always-test.txt"
 _read_meta() {
   local file="$1" key="$2" sidecar
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    xattr -p "com.ai-trash.$key" "$file" 2>/dev/null || true
+    xattr -s -p "com.ai-trash.$key" "$file" 2>/dev/null || true
   else
     sidecar="$(dirname "$file")/.$(basename "$file").ai-trash"
     [[ -f "$sidecar" ]] && grep "^${key}=" "$sidecar" | cut -d= -f2- || true
@@ -2839,7 +2839,7 @@ _ai_trash empty --force >/dev/null 2>&1
 _section "unlink_wrapper: zero arguments passes to real unlink"
 unlink_zero_out=$(_unlink 2>&1; echo "EXIT:$?")
 unlink_zero_exit=$(echo "$unlink_zero_out" | grep "EXIT:" | cut -d: -f2)
-# Should passthrough to /usr/bin/unlink which errors on 0 args
+# Should passthrough to /bin/unlink which errors on 0 args
 [[ "$unlink_zero_exit" != "0" ]] && _pass "unlink (0 args): error (exit=$unlink_zero_exit)" \
   || _fail "unlink (0 args): unexpected success"
 
@@ -2848,7 +2848,7 @@ f_unl_a="$WORK_DIR/unl-a.txt"; echo "a" > "$f_unl_a"
 f_unl_b="$WORK_DIR/unl-b.txt"; echo "b" > "$f_unl_b"
 unlink_multi_out=$(_unlink "$f_unl_a" "$f_unl_b" 2>&1; echo "EXIT:$?")
 unlink_multi_exit=$(echo "$unlink_multi_out" | grep "EXIT:" | cut -d: -f2)
-# Should passthrough to /usr/bin/unlink which errors on >1 args
+# Should passthrough to /bin/unlink which errors on >1 args
 [[ "$unlink_multi_exit" != "0" ]] && _pass "unlink (>1 args): error (exit=$unlink_multi_exit)" \
   || _fail "unlink (>1 args): unexpected success"
 /bin/rm -f "$f_unl_a" "$f_unl_b"
@@ -3795,8 +3795,8 @@ after_count=$(_trash_count)
 if [[ ! -f "$f_sandbox_unlink" ]] && [[ "$after_count" -eq "$before_count" ]]; then
   _pass "unlink sandbox: file deleted by real unlink (not trashed)"
 elif [[ -f "$f_sandbox_unlink" ]] && [[ "$after_count" -eq "$before_count" ]]; then
-  # /usr/bin/unlink may not exist on all macOS versions — guard still fired (didn't trash)
-  _pass "unlink sandbox: guard fired (no trash), real unlink not at /usr/bin/unlink"
+  # /bin/unlink may not exist on all platforms; the guard still fired (didn't trash).
+  _pass "unlink sandbox: guard fired (no trash), real unlink not at /bin/unlink"
   /bin/rm -f "$f_sandbox_unlink"
 else
   _fail "unlink sandbox: file trashed despite sandbox guard (before=$before_count after=$after_count)"
@@ -4632,9 +4632,9 @@ _ai_trash empty --force >/dev/null 2>&1
 
 # A pre-955d5ca config: the three detection lists exactly as that release
 # shipped them, before OpenClaw, Cline, Plandex, Crush, Qodo, CLAUDECODE=1 and
-# CODEX_SANDBOX were added. `claude` is deliberately LEFT OUT of AI_PROCESSES:
-# this suite runs under Claude Code, so keeping it would let the tier-2
-# ancestry walk match and mask the tier-1 regression these tests are about.
+# CODEX_SANDBOX were added. The host agent's process-argument signature is
+# deliberately disabled: otherwise a Claude Code or Codex ancestor can make
+# tier 2 match and mask the tier-1 regression these tests are about.
 _write_legacy_detection_config() {
   cat > "$TEST_CONF_DIR/config.sh" <<'LEGACY_EOF'
 MODE=selective
@@ -4651,6 +4651,10 @@ AI_PROCESSES=(
 )
 AI_PROCESS_ARGS=(
   "gemini-cli"
+)
+DISABLE_BUILTIN_AI_DETECTION=(
+  "claude"
+  "codex"
 )
 LEGACY_EOF
 }
@@ -4738,13 +4742,15 @@ fi
 _ai_trash empty --force >/dev/null 2>&1
 
 _section "builtin detection: DISABLE_BUILTIN_AI_DETECTION turns shipped entries off"
-# Exact strings, matched across all three shipped lists. Both the env var and
-# the process name have to go, or the tier-2 walk would still match `claude`.
+# Exact strings, matched across all three shipped lists. The env var and both
+# supported host-agent signatures have to go, or the tier-2 walk can still
+# match the test runner's ancestry.
 _write_legacy_detection_config
 cat >> "$TEST_CONF_DIR/config.sh" <<'DIS_EOF'
 DISABLE_BUILTIN_AI_DETECTION=(
   "CLAUDECODE=1"
   "claude"
+  "codex"
 )
 DIS_EOF
 det_dis="$WORK_DIR/detect-disabled.txt"

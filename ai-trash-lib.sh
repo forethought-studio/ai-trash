@@ -184,7 +184,7 @@ RSYNC_PROTECT_ALL_LOCAL=${RSYNC_PROTECT_ALL_LOCAL:-false}
 # config written by any earlier version still parses, and its full inherited
 # copy of the old defaults simply matches redundantly alongside the builtins.
 
-# _BUILTIN_BYPASS_PATTERNS - shipped defaults. Files whose resolved absolute
+# _BUILTIN_BYPASS_PATTERNS - shipped defaults. Files whose operand absolute
 # path matches any entry are permanently deleted (/bin/rm) instead of going to
 # ai-trash, because they have zero recovery value. Entries are extended regular
 # expressions (ERE), matched with bash =~; an entry without ^ or $ matches
@@ -697,7 +697,7 @@ _build_process_chain() {
 }
 
 # ─── Bypass pattern check ──────────────────────────────────────────────
-# Returns 0 if the resolved absolute path matches any effective bypass entry.
+# Returns 0 if the operand's absolute path matches any effective bypass entry.
 # The effective list is built once at load time by
 # _ait_build_effective_bypass_patterns from _BUILTIN_BYPASS_PATTERNS,
 # DISABLE_BUILTIN_BYPASS_PATTERNS and the user's BYPASS_TRASH_PATTERNS; reading
@@ -711,6 +711,38 @@ _matches_bypass_pattern() {
     [[ "$abs" =~ $pattern ]] && return 0
   done
   return 1
+}
+
+# Resolve an operand to an absolute path without dereferencing its final
+# component. The parent is resolved so relative paths and parent symlinks are
+# stable, while the entry selected for deletion retains its own identity.
+_operand_absolute_path() {
+  local operand="$1" parent base parent_abs
+  while [[ "$operand" != / && "$operand" == */ ]]; do
+    operand="${operand%/}"
+  done
+  [[ "$operand" == / ]] && { printf '/'; return 0; }
+
+  parent="${operand%/*}"
+  base="${operand##*/}"
+  [[ "$parent" == "$operand" ]] && parent=.
+  [[ -z "$parent" ]] && parent=/
+  parent_abs=$(cd -P -- "$parent" 2>/dev/null && pwd) || return 1
+  printf '%s/%s' "${parent_abs%/}" "$base"
+}
+
+# Return the filesystem object that owns an operand's directory entry. A
+# symlink belongs to its parent volume, regardless of where its referent lives.
+_operand_filesystem_anchor() {
+  local operand="$1" parent
+  if [[ ! -L "$operand" ]]; then
+    printf '%s' "$operand"
+    return 0
+  fi
+  parent="${operand%/*}"
+  [[ "$parent" == "$operand" ]] && parent=.
+  [[ -z "$parent" ]] && parent=/
+  printf '%s' "$parent"
 }
 
 # ─── Platform helpers ──────────────────────────────────────────────────
@@ -754,12 +786,12 @@ _remove_trash_item() {
 _write_meta() {
   local file="$1" orig_path="$2" deleted_at="$3" deleted_by="$4" deleted_proc="$5" orig_size="$6" proc_chain="$7"
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -w com.ai-trash.original-path     "$orig_path"   "$file" >/dev/null 2>&1
-    xattr -w com.ai-trash.deleted-at        "$deleted_at"  "$file" >/dev/null 2>&1
-    xattr -w com.ai-trash.deleted-by        "$deleted_by"  "$file" >/dev/null 2>&1
-    xattr -w com.ai-trash.deleted-by-process "$deleted_proc" "$file" >/dev/null 2>&1
-    [[ -n "$orig_size" ]] && xattr -w com.ai-trash.original-size "$orig_size" "$file" >/dev/null 2>&1
-    [[ -n "$proc_chain" ]] && xattr -w com.ai-trash.process-chain "$proc_chain" "$file" >/dev/null 2>&1
+    xattr -s -w com.ai-trash.original-path     "$orig_path"   "$file" >/dev/null 2>&1
+    xattr -s -w com.ai-trash.deleted-at        "$deleted_at"  "$file" >/dev/null 2>&1
+    xattr -s -w com.ai-trash.deleted-by        "$deleted_by"  "$file" >/dev/null 2>&1
+    xattr -s -w com.ai-trash.deleted-by-process "$deleted_proc" "$file" >/dev/null 2>&1
+    [[ -n "$orig_size" ]] && xattr -s -w com.ai-trash.original-size "$orig_size" "$file" >/dev/null 2>&1
+    [[ -n "$proc_chain" ]] && xattr -s -w com.ai-trash.process-chain "$proc_chain" "$file" >/dev/null 2>&1
   else
     printf 'original-path=%s\ndeleted-at=%s\ndeleted-by=%s\ndeleted-by-process=%s\noriginal-size=%s\nprocess-chain=%s\n' \
       "$orig_path" "$deleted_at" "$deleted_by" "$deleted_proc" "$orig_size" "$proc_chain" \
@@ -771,7 +803,7 @@ _write_meta_field() {
   local file="$1" key="$2" value="$3"
   [[ -z "$value" ]] && return 0
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -w "com.ai-trash.$key" "$value" "$file" >/dev/null 2>&1 || true
+    xattr -s -w "com.ai-trash.$key" "$value" "$file" >/dev/null 2>&1 || true
   else
     printf '%s=%s\n' "$key" "$value" >> "$(_meta_path "$file")" 2>/dev/null || true
   fi
@@ -784,13 +816,14 @@ _write_meta_field() {
 # Linux system:    boot -> ~/.local/share/Trash/files  other -> <mp>/.Trash-<uid>/files
 get_trash_dir() {
   local file="$1"
-  local file_dev home_dev mount_point
-  file_dev=$(_stat_dev "$file")
+  local file_dev home_dev mount_point anchor
+  anchor=$(_operand_filesystem_anchor "$file")
+  file_dev=$(_stat_dev "$anchor")
   home_dev=$(_stat_dev "$HOME")
   if [[ "$file_dev" == "$home_dev" ]]; then
     printf '%s' "$BOOT_TRASH_DIR"
   else
-    mount_point=$(df -P -- "$file" 2>/dev/null | awk 'NR==2 {print $NF}')
+    mount_point=$(df -P -- "$anchor" 2>/dev/null | awk 'NR==2 {print $NF}')
     if [[ "$PLATFORM" == "Darwin" ]]; then
       printf '%s' "${mount_point}/.Trashes/$(id -u)/ai-trash"
     else
@@ -801,13 +834,14 @@ get_trash_dir() {
 
 get_system_trash_dir() {
   local file="$1"
-  local file_dev home_dev mount_point
-  file_dev=$(_stat_dev "$file")
+  local file_dev home_dev mount_point anchor
+  anchor=$(_operand_filesystem_anchor "$file")
+  file_dev=$(_stat_dev "$anchor")
   home_dev=$(_stat_dev "$HOME")
   if [[ "$file_dev" == "$home_dev" ]]; then
     printf '%s' "$BOOT_SYSTEM_TRASH_DIR"
   else
-    mount_point=$(df -P -- "$file" 2>/dev/null | awk 'NR==2 {print $NF}')
+    mount_point=$(df -P -- "$anchor" 2>/dev/null | awk 'NR==2 {print $NF}')
     if [[ "$PLATFORM" == "Darwin" ]]; then
       printf '%s' "${mount_point}/.Trashes/$(id -u)"
     else
@@ -845,7 +879,7 @@ get_unique_trash_path() {
 _fsmove_single() {
   local abs="$1"
   local home_dir="$HOME"
-  python3 - "$abs" "$home_dir" 2>/dev/null <<'PYEOF'
+  python3 - "$abs" "$home_dir" <<'PYEOF'
 import sys, os, ctypes, pwd
 
 abs_path, home = sys.argv[1], sys.argv[2]
@@ -860,18 +894,21 @@ CS = ctypes.cdll.LoadLibrary(
 class FSRef(ctypes.Structure):
     _fields_ = [('hidden', ctypes.c_uint8 * 80)]
 
-CS.FSPathMakeRef.restype = ctypes.c_int32
-CS.FSPathMakeRef.argtypes = [ctypes.c_char_p, ctypes.POINTER(FSRef),
-                              ctypes.POINTER(ctypes.c_bool)]
+CS.FSPathMakeRefWithOptions.restype = ctypes.c_int32
+CS.FSPathMakeRefWithOptions.argtypes = [ctypes.c_char_p, ctypes.c_uint32,
+                                         ctypes.POINTER(FSRef),
+                                         ctypes.POINTER(ctypes.c_bool)]
 CS.FSRefMakePath.restype = ctypes.c_int32
 CS.FSRefMakePath.argtypes = [ctypes.POINTER(FSRef), ctypes.c_char_p, ctypes.c_uint32]
 CS.FSMoveObjectToTrashSync.restype = ctypes.c_int32
 CS.FSMoveObjectToTrashSync.argtypes = [ctypes.POINTER(FSRef), ctypes.POINTER(FSRef),
                                         ctypes.c_uint32]
+DO_NOT_FOLLOW_LEAF_SYMLINK = 0x01
 try:
     ref = FSRef(); is_dir = ctypes.c_bool(False)
-    if CS.FSPathMakeRef(abs_path.encode(), ctypes.byref(ref),
-                        ctypes.byref(is_dir)) != 0:
+    if CS.FSPathMakeRefWithOptions(abs_path.encode(), DO_NOT_FOLLOW_LEAF_SYMLINK,
+                                   ctypes.byref(ref),
+                                   ctypes.byref(is_dir)) != 0:
         print(''); sys.exit(0)
     result_ref = FSRef()
     if CS.FSMoveObjectToTrashSync(ctypes.byref(ref),
@@ -881,7 +918,8 @@ try:
     CS.FSRefMakePath(ctypes.byref(result_ref), buf, 4096)
     rp = buf.value.decode()
     print(rp if rp.startswith(trash_prefix) else '')
-except Exception:
+except Exception as error:
+    print(f'CoreServices trash move failed for {abs_path!r}: {error!r}', file=sys.stderr)
     print('')
 PYEOF
 }
@@ -907,46 +945,54 @@ move_to_system_trash() {
       continue
     fi
 
-    local abs="" sz=""
-    abs=$(realpath "$f" 2>/dev/null || echo "$f")
+    local operand_abs="" sz=""
+    operand_abs=$(_operand_absolute_path "$f" 2>/dev/null || printf '%s' "$f")
     [[ -f "$f" || -L "$f" ]] && sz=$(_stat_size "$f")
 
-    if _matches_bypass_pattern "$abs"; then
-      if [[ -d "$f" ]]; then /bin/rm -rf "$f"; else /bin/rm -f "$f"; fi
+    if _matches_bypass_pattern "$operand_abs"; then
+      if [[ ! -L "$operand_abs" && -d "$operand_abs" ]]; then
+        /bin/rm -rf "$operand_abs"
+      else
+        /bin/rm -f "$operand_abs"
+      fi
       continue
     fi
 
-    if [[ -d "$f" ]] && is_empty_dir "$f"; then
-      /bin/rmdir "$f"
+    if [[ ! -L "$operand_abs" && -d "$operand_abs" ]] && is_empty_dir "$operand_abs"; then
+      /bin/rmdir "$operand_abs"
       continue
     fi
 
     # macOS boot-volume: use FSMoveObjectToTrashSync for Put Back support
-    if [[ "$PLATFORM" == "Darwin" && "$(_stat_dev "$f")" == "$home_dev" ]]; then
+    if [[ "$PLATFORM" == "Darwin" && "$(_stat_dev "$(_operand_filesystem_anchor "$operand_abs")")" == "$home_dev" ]]; then
       local rp
-      rp=$(_fsmove_single "$abs")
+      rp=$(_fsmove_single "$operand_abs")
       if [[ -n "$rp" ]]; then
-        _write_meta "$rp" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
-        touch "$rp" 2>/dev/null
+        _write_meta "$rp" "$operand_abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
+        touch -h "$rp" 2>/dev/null
         continue
       fi
       # fall through to mv on failure
     fi
 
     local trash_dir dest
-    trash_dir=$(get_system_trash_dir "$f")
+    trash_dir=$(get_system_trash_dir "$operand_abs")
 
     if ! mkdir -p "$trash_dir" 2>/dev/null; then
       echo "${REAL_CMD:-rm}: $f: trash unavailable on this volume, deleting permanently" >&2
-      if [[ -d "$f" ]]; then /bin/rm -rf "$f"; else /bin/rm -f "$f"; fi
+      if [[ ! -L "$operand_abs" && -d "$operand_abs" ]]; then
+        /bin/rm -rf "$operand_abs"
+      else
+        /bin/rm -f "$operand_abs"
+      fi
       [[ $? -ne 0 ]] && result=1
       continue
     fi
 
-    dest=$(get_unique_trash_path "$trash_dir" "${f##*/}")
-    if mv "$f" "$dest"; then
-      _write_meta "$dest" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
-      touch "$dest" 2>/dev/null
+    dest=$(get_unique_trash_path "$trash_dir" "${operand_abs##*/}")
+    if mv "$operand_abs" "$dest"; then
+      _write_meta "$dest" "$operand_abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
+      touch -h "$dest" 2>/dev/null
     else
       echo "${REAL_CMD:-rm}: $f: could not move to trash" >&2
       result=1
@@ -965,13 +1011,17 @@ _mv_file_to_ai_trash_dir() {
   trash_dir=$(get_trash_dir "$f")
   if ! mkdir -p "$trash_dir" 2>/dev/null; then
     echo "${REAL_CMD:-rm}: $f: trash unavailable on this volume, deleting permanently" >&2
-    if [[ -d "$f" ]]; then /bin/rm -rf "$f"; else /bin/rm -f "$f"; fi
+    if [[ ! -L "$f" && -d "$f" ]]; then
+      /bin/rm -rf "$f"
+    else
+      /bin/rm -f "$f"
+    fi
     return $?
   fi
   dest=$(get_unique_trash_path "$trash_dir" "${f##*/}")
   if mv "$f" "$dest"; then
     _write_meta "$dest" "$abs_path" "$deleted_at" "$deleted_by" "$deleted_proc" "$orig_size" "$proc_chain"
-    touch "$dest" 2>/dev/null
+    touch -h "$dest" 2>/dev/null
   else
     echo "${REAL_CMD:-rm}: $f: could not move to trash" >&2
     return 1
@@ -1002,24 +1052,28 @@ move_to_ai_trash() {
         [[ "${has_force:-false}" != true ]] && { echo "${REAL_CMD:-rm}: $f: No such file or directory" >&2; result=1; }
         continue
       fi
-      local abs="" sz=""
-      abs=$(realpath "$f" 2>/dev/null || echo "$f")
+      local operand_abs="" sz=""
+      operand_abs=$(_operand_absolute_path "$f" 2>/dev/null || printf '%s' "$f")
 
-      if _matches_bypass_pattern "$abs"; then
-        if [[ -d "$f" ]]; then /bin/rm -rf "$f"; else /bin/rm -f "$f"; fi
+      if _matches_bypass_pattern "$operand_abs"; then
+        if [[ ! -L "$operand_abs" && -d "$operand_abs" ]]; then
+          /bin/rm -rf "$operand_abs"
+        else
+          /bin/rm -f "$operand_abs"
+        fi
         continue
       fi
 
-      if [[ -d "$f" ]] && is_empty_dir "$f"; then
-        /bin/rmdir "$f"
+      if [[ ! -L "$operand_abs" && -d "$operand_abs" ]] && is_empty_dir "$operand_abs"; then
+        /bin/rmdir "$operand_abs"
         continue
       fi
 
-      if [[ "$(_stat_dev "$f")" == "$home_dev" ]]; then
+      if [[ "$(_stat_dev "$(_operand_filesystem_anchor "$operand_abs")")" == "$home_dev" ]]; then
         [[ -f "$f" || -L "$f" ]] && sz=$(_stat_size "$f")
-        boot_srcs+=("$f"); boot_abs+=("$abs"); boot_sizes+=("$sz")
+        boot_srcs+=("$operand_abs"); boot_abs+=("$operand_abs"); boot_sizes+=("$sz")
       else
-        other_files+=("$f")
+        other_files+=("$operand_abs")
       fi
     done
 
@@ -1028,8 +1082,8 @@ move_to_ai_trash() {
       local paths_tmp="" py_out=""
       paths_tmp=$(mktemp 2>/dev/null) || true
       if [[ -n "$paths_tmp" ]]; then
-        printf '%s\0' "${boot_abs[@]}" > "$paths_tmp"
-        py_out=$(python3 - "$paths_tmp" 2>/dev/null <<'PYEOF'
+        printf '%s\0' "${boot_srcs[@]}" > "$paths_tmp"
+        py_out=$(python3 - "$paths_tmp" <<'PYEOF'
 import sys, os, ctypes, pwd
 
 with open(sys.argv[1], 'rb') as fh:
@@ -1050,20 +1104,23 @@ CS = ctypes.cdll.LoadLibrary(
 class FSRef(ctypes.Structure):
     _fields_ = [('hidden', ctypes.c_uint8 * 80)]
 
-CS.FSPathMakeRef.restype = ctypes.c_int32
-CS.FSPathMakeRef.argtypes = [ctypes.c_char_p, ctypes.POINTER(FSRef),
-                              ctypes.POINTER(ctypes.c_bool)]
+CS.FSPathMakeRefWithOptions.restype = ctypes.c_int32
+CS.FSPathMakeRefWithOptions.argtypes = [ctypes.c_char_p, ctypes.c_uint32,
+                                         ctypes.POINTER(FSRef),
+                                         ctypes.POINTER(ctypes.c_bool)]
 CS.FSRefMakePath.restype = ctypes.c_int32
 CS.FSRefMakePath.argtypes = [ctypes.POINTER(FSRef), ctypes.c_char_p, ctypes.c_uint32]
 CS.FSMoveObjectToTrashSync.restype = ctypes.c_int32
 CS.FSMoveObjectToTrashSync.argtypes = [ctypes.POINTER(FSRef), ctypes.POINTER(FSRef),
                                         ctypes.c_uint32]
+DO_NOT_FOLLOW_LEAF_SYMLINK = 0x01
 
 for path in paths:
     try:
         ref = FSRef(); is_dir = ctypes.c_bool(False)
-        if CS.FSPathMakeRef(path.encode(), ctypes.byref(ref),
-                            ctypes.byref(is_dir)) != 0:
+        if CS.FSPathMakeRefWithOptions(path.encode(), DO_NOT_FOLLOW_LEAF_SYMLINK,
+                                       ctypes.byref(ref),
+                                       ctypes.byref(is_dir)) != 0:
             print(''); continue
         result_ref = FSRef()
         if CS.FSMoveObjectToTrashSync(ctypes.byref(ref),
@@ -1073,7 +1130,8 @@ for path in paths:
         CS.FSRefMakePath(ctypes.byref(result_ref), buf, 4096)
         rp = buf.value.decode()
         print(rp if rp.startswith(trash_prefix) else '')
-    except Exception:
+    except Exception as error:
+        print(f'CoreServices trash move failed for {path!r}: {error!r}', file=sys.stderr)
         print('')
 PYEOF
         ) || py_out=""
@@ -1092,7 +1150,7 @@ PYEOF
         if [[ -n "$rp" && (-e "$rp" || -L "$rp") ]]; then
           # FSMoveObjectToTrashSync succeeded: file is in ~/.Trash/, stamp with our xattrs
           _write_meta "$rp" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
-          touch "$rp" 2>/dev/null
+          touch -h "$rp" 2>/dev/null
         else
           # FSMoveObjectToTrashSync failed: fall back to mv into ai-trash subdir
           _mv_file_to_ai_trash_dir "$f" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain" \
@@ -1104,8 +1162,8 @@ PYEOF
     # Other-volume files: mv to cross-volume ai-trash (no NSFileManager)
     if [[ ${#other_files[@]} -gt 0 ]]; then
       for f in "${other_files[@]}"; do
-        local abs="" sz=""
-        abs=$(realpath "$f" 2>/dev/null || echo "$f")
+        # other_files already holds operand paths; never resolve the leaf.
+        local abs="$f" sz=""
         [[ -f "$f" || -L "$f" ]] && sz=$(_stat_size "$f")
         _mv_file_to_ai_trash_dir "$f" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain" \
           || result=1
@@ -1121,21 +1179,25 @@ PYEOF
       [[ "${has_force:-false}" != true ]] && { echo "${REAL_CMD:-rm}: $f: No such file or directory" >&2; result=1; }
       continue
     fi
-    local abs="" sz=""
-    abs=$(realpath "$f" 2>/dev/null || echo "$f")
+    local operand_abs="" sz=""
+    operand_abs=$(_operand_absolute_path "$f" 2>/dev/null || printf '%s' "$f")
 
-    if _matches_bypass_pattern "$abs"; then
-      if [[ -d "$f" ]]; then /bin/rm -rf "$f"; else /bin/rm -f "$f"; fi
+    if _matches_bypass_pattern "$operand_abs"; then
+      if [[ ! -L "$operand_abs" && -d "$operand_abs" ]]; then
+        /bin/rm -rf "$operand_abs"
+      else
+        /bin/rm -f "$operand_abs"
+      fi
       continue
     fi
 
-    if [[ -d "$f" ]] && is_empty_dir "$f"; then
-      /bin/rmdir "$f"
+    if [[ ! -L "$operand_abs" && -d "$operand_abs" ]] && is_empty_dir "$operand_abs"; then
+      /bin/rmdir "$operand_abs"
       continue
     fi
 
     [[ -f "$f" || -L "$f" ]] && sz=$(_stat_size "$f")
-    _mv_file_to_ai_trash_dir "$f" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain" \
+    _mv_file_to_ai_trash_dir "$operand_abs" "$operand_abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain" \
       || result=1
   done
 
@@ -1155,7 +1217,7 @@ snapshot_to_ai_trash() {
   for f in "$@"; do
     [[ ! -e "$f" && ! -L "$f" ]] && continue
     local abs="" sz=""
-    abs=$(realpath "$f" 2>/dev/null || echo "$f")
+    abs=$(_operand_absolute_path "$f" 2>/dev/null || printf '%s' "$f")
     [[ -f "$f" || -L "$f" ]] && sz=$(_stat_size "$f")
 
     local trash_dir dest
@@ -1165,7 +1227,7 @@ snapshot_to_ai_trash() {
 
     if cp -a "$f" "$dest" 2>/dev/null || cp -R "$f" "$dest" 2>/dev/null; then
       _write_meta "$dest" "$abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
-      touch "$dest" 2>/dev/null
+      touch -h "$dest" 2>/dev/null
     else
       result=1
     fi
@@ -1227,7 +1289,7 @@ import_rsync_backup_dir_to_ai_trash() {
     if mv "$item" "$dest"; then
       _write_meta "$dest" "$orig_path" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
       _write_meta_field "$dest" "operation" "rsync-backup"
-      touch "$dest" 2>/dev/null
+      touch -h "$dest" 2>/dev/null
     else
       result=1
     fi
@@ -1254,7 +1316,7 @@ save_to_ai_trash() {
   proc_chain=$(_build_process_chain)
   sz=$(_stat_size "$dest")
   _write_meta "$dest" "$orig_label" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
-  touch "$dest" 2>/dev/null
+  touch -h "$dest" 2>/dev/null
 }
 
 # ─── Helper: check if directory is empty ───────────────────────────────

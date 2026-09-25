@@ -38,7 +38,7 @@ fi
 if [[ -n "${HOMEBREW_BREW_FILE:-}" || -n "${HOMEBREW_LIBRARY:-}" ]]; then
   case "${0##*/}" in
     rmdir*) exec /bin/rmdir "$@" ;;
-    unlink) exec /usr/bin/unlink "$@" ;;
+    unlink) exec /bin/unlink "$@" ;;
     *)      exec /bin/rm "$@" ;;
   esac
 fi
@@ -64,7 +64,7 @@ if [[ -n "${HOME:-}" && "$HOME" != "/var/root" ]] \
         if [[ ! -f "$_cfg" ]] || ! grep -qE 'MODE=.*safe|FAST_PATH=false' "$_cfg" 2>/dev/null; then
           case "${0##*/}" in
             rmdir*) exec /bin/rmdir "$@" ;;
-            unlink) exec /usr/bin/unlink "$@" ;;
+            unlink) exec /bin/unlink "$@" ;;
             *) exec /bin/rm "$@" ;;
           esac
         fi
@@ -83,7 +83,7 @@ SCRIPT_NAME="${0##*/}"
 
 # Recursion guard (belt + suspenders) — see _ait_recursion_guard in the library.
 # rm/rmdir/unlink already exec hardcoded real binaries (/bin/rm, /bin/rmdir,
-# /usr/bin/unlink) and so cannot recurse into a wrapper by construction; the
+# /bin/unlink) and so cannot recurse into a wrapper by construction; the
 # guard is kept for uniformity and as defense in depth (it bails to a real
 # binary if depth ever runs away across a mixed wrapper chain). Derive the real
 # command name so a break (rare) targets the right binary.
@@ -110,7 +110,7 @@ esac
 # (system launchd daemons where $HOME is unset or is root's home)
 if [[ -z "$HOME" || "$HOME" == "/var/root" ]]; then
   if [[ "$REAL_CMD" == "unlink" ]]; then
-    exec /usr/bin/unlink "$@"
+    exec /bin/unlink "$@"
   else
     exec /bin/"$REAL_CMD" "$@"
   fi
@@ -119,7 +119,7 @@ fi
 # Guard: macOS App Sandbox — pass through to real binary
 if [[ -n "${APP_SANDBOX_CONTAINER_ID:-}" ]]; then
   if [[ "$REAL_CMD" == "unlink" ]]; then
-    exec /usr/bin/unlink "$@"
+    exec /bin/unlink "$@"
   else
     exec /bin/"$REAL_CMD" "$@"
   fi
@@ -135,28 +135,43 @@ if [[ "$MODE" == "safe" ]]; then
 else
   if ! _is_ai_process; then
     if [[ "$REAL_CMD" == "unlink" ]]; then
-      exec /usr/bin/unlink "$@"
+      exec /bin/unlink "$@"
     else
       exec /bin/"$REAL_CMD" "$@"
     fi
   fi
 fi
 
+# A trailing slash makes native rm/rmdir follow a directory symlink on macOS
+# and Linux. Protected commands instead act on the named link, so a spelling
+# difference cannot expand a link deletion into deletion of its referent.
+_normalize_symlink_operand() {
+  local path="$1" candidate="$1"
+  while [[ "$candidate" != / && "$candidate" == */ ]]; do
+    candidate="${candidate%/}"
+  done
+  if [[ -L "$candidate" ]]; then
+    printf '%s' "$candidate"
+  else
+    printf '%s' "$path"
+  fi
+}
+
 # ─── Handle unlink mode ──────────────────────────────────────────────────
 # unlink takes exactly one argument, no flags.
 if [[ "$REAL_CMD" == "unlink" ]]; then
   if [[ $# -ne 1 ]]; then
-    exec /usr/bin/unlink "$@"  # let real unlink handle the error
+    exec /bin/unlink "$@"  # let real unlink handle the error
   fi
 
-  local_file="$1"
+  local_file=$(_normalize_symlink_operand "$1")
 
   if [[ ! -e "$local_file" && ! -L "$local_file" ]]; then
     echo "unlink: $local_file: No such file or directory" >&2
     exit 1
   fi
 
-  if [[ -d "$local_file" ]]; then
+  if [[ ! -L "$local_file" && -d "$local_file" ]]; then
     echo "unlink: $local_file: Is a directory" >&2
     exit 1
   fi
@@ -237,7 +252,7 @@ if [[ "$REAL_CMD" == "rmdir" ]]; then
       [[ "$arg" =~ v ]] && rmdir_v=true
       continue
     else
-      operands+=("$arg")
+      operands+=("$(_normalize_symlink_operand "$arg")")
     fi
   done
 
@@ -323,7 +338,7 @@ for arg in "$@"; do
   if [[ "$after_double_dash" == false && "$arg" =~ ^- ]]; then
     flags+=("$arg")
   else
-    operands+=("$arg")
+    operands+=("$(_normalize_symlink_operand "$arg")")
   fi
 done
 
@@ -379,7 +394,7 @@ had_dir_error=false
 
 if [[ "$has_recursive" == false && "$has_dir_flag" == false ]]; then
   for path in "${operands[@]}"; do
-    if [[ -d "$path" ]]; then
+    if [[ ! -L "$path" && -d "$path" ]]; then
       echo "rm: $path: is a directory" >&2
       had_dir_error=true
     fi
@@ -423,7 +438,7 @@ if [[ "$has_interactive_once" == true ]]; then
   # Also prompt for recursive directory deletion
   if [[ "$has_recursive" == true ]]; then
     for f in "${trash_files[@]}"; do
-      if [[ -d "$f" ]]; then
+      if [[ ! -L "$f" && -d "$f" ]]; then
         should_prompt=true
         break
       fi

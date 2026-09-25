@@ -118,18 +118,20 @@ ai-trash empty --older-than 7      # delete only items older than 7 days
 
 ### Recovery metadata
 
-On macOS and Linux, each trashed item carries `com.ai-trash.*` extended attributes you can inspect directly:
+On macOS, each trashed item carries `com.ai-trash.*` extended attributes. Use
+`-s` so the command reads metadata from a trashed symlink itself rather than
+from its referent:
 
 ```bash
 # macOS (top-level ~/.Trash/)
-xattr -p com.ai-trash.original-path  ~/.Trash/myfile.txt
-xattr -p com.ai-trash.deleted-at     ~/.Trash/myfile.txt
-xattr -p com.ai-trash.deleted-by     ~/.Trash/myfile.txt
-xattr -p com.ai-trash.original-size  ~/.Trash/myfile.txt
-xattr -p com.ai-trash.deleted-by-process  ~/.Trash/myfile.txt   # e.g. "claude --resume abc123"
+xattr -s -p com.ai-trash.original-path  ~/.Trash/myfile.txt
+xattr -s -p com.ai-trash.deleted-at     ~/.Trash/myfile.txt
+xattr -s -p com.ai-trash.deleted-by     ~/.Trash/myfile.txt
+xattr -s -p com.ai-trash.original-size  ~/.Trash/myfile.txt
+xattr -s -p com.ai-trash.deleted-by-process  ~/.Trash/myfile.txt   # e.g. "claude --resume abc123"
 
-# Linux / external drives
-xattr -p com.ai-trash.original-path  ~/.local/share/Trash/ai-trash/myfile.txt
+# Linux uses a sidecar file next to the trashed item
+cat ~/.local/share/Trash/ai-trash/.myfile.txt.ai-trash
 ```
 
 On Windows, metadata is stored in a JSON manifest instead:
@@ -170,7 +172,7 @@ The shipped list lives in `ai-trash-lib.sh`, not in your config file, so upgradi
 | `DISABLE_BUILTIN_BYPASS_PATTERNS` | Shipped patterns to turn off, by exact string copied from `ai-trash bypass-patterns`. |
 | `USE_BUILTIN_BYPASS_PATTERNS=false` | Ignore the shipped list entirely. With no additions of your own, nothing is ever permanently deleted. |
 
-Patterns are extended regular expressions matched against the file's resolved absolute path.
+Patterns are extended regular expressions matched against the operand's absolute path.
 
 
 ## Uninstall

@@ -54,7 +54,7 @@ _fmt_size() {
 _xattr() {
   local name="$1" file="$2"
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -p "$name" "$file" 2>/dev/null || true
+    xattr -s -p "$name" "$file" 2>/dev/null || true
   else
     local key="${name#com.ai-trash.}"
     local meta="$(dirname "$file")/.$(basename "$file").ai-trash"
@@ -71,7 +71,7 @@ _each_ai_trash_item() {
   if [[ "$PLATFORM" == "Darwin" ]]; then
     # macOS: scan ~/.Trash/ and yield only items tagged with our xattr
     while IFS= read -r -d '' item; do
-      xattr -p com.ai-trash.original-path "$item" >/dev/null 2>&1 \
+      xattr -s -p com.ai-trash.original-path "$item" >/dev/null 2>&1 \
         && printf '%s\0' "$item"
     done < <(find "$TRASH_DIR" -maxdepth 1 -mindepth 1 \
                ${mtime_arg:+-mtime +"$mtime_arg"} -print0 2>/dev/null)
@@ -158,7 +158,7 @@ cmd_restore() {
   if [[ -e "$TRASH_DIR/$target" || -L "$TRASH_DIR/$target" ]]; then
     if [[ "$PLATFORM" == "Darwin" ]]; then
       # ~/.Trash/ holds mixed items; verify it's ours before claiming it
-      xattr -p com.ai-trash.original-path "$TRASH_DIR/$target" >/dev/null 2>&1 \
+      xattr -s -p com.ai-trash.original-path "$TRASH_DIR/$target" >/dev/null 2>&1 \
         && item="$TRASH_DIR/$target"
     else
       item="$TRASH_DIR/$target"
@@ -180,7 +180,7 @@ cmd_restore() {
     exit 1
   fi
 
-  if [[ -e "$orig_path" ]]; then
+  if [[ -e "$orig_path" || -L "$orig_path" ]]; then
     read -r -p "$PROG: '$orig_path' already exists. Overwrite? [y/N] " response
     [[ "$response" =~ ^[Yy] ]] || { echo "aborted."; exit 0; }
   fi

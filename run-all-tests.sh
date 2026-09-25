@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-exec bash test.sh "$@"
+bash test.sh "$@"
+bash test-rm-symlink-contract.sh "$@"
+bash test-link-entrypoints.sh "$@"
