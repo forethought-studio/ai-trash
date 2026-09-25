@@ -1,11 +1,11 @@
 {
   "id": "t_260830_221351_489",
   "title": "# `rm <symlink-to-directory>` trashes the target instead of unlinking the symlink",
-  "content": "- [ ] # `rm <symlink-to-directory>` trashes the target instead of unlinking the symlink\n\n  Repository: `/Users/user/dev/ai-trash`. Installed copies at `/usr/local/bin/rm_wrapper.sh` and `/usr/local/bin/ai-trash-lib.sh` are byte-identical to the repo files (`cmp -s`, exit 0), so a fix here must be reinstalled to take effect.\n\n  ## The defect\n\n  When the wrapper is given a **symlink whose target is a directory**, it resolves the symlink and moves the **target** to the trash. The symlink itself survives. It also prints `is a directory` and exits 1, so the caller is told the removal failed while the target has in fact been destroyed.\n\n  Real `rm` unlinks a symlink-to-directory silently and exits 0, touching nothing the link points at. That difference is the whole bug: `rm` is a POSIX contract and the wrapper is meant to be transparent.\n\n  The fast path at `rm_wrapper.sh:55-74` execs `/bin/rm` for an ordinary interactive shell and falls through to the wrapper body only when `CLAUDECODE=1`, `CODEX_SANDBOX=seatbelt` or `OPENCLAW_SHELL=exec`. **So this is reachable only by an AI agent, which is why it has never been seen by hand and why it has now cost two real incidents.**\n\n  ## Reproduce it\n\n  ```bash\n  W=$(mktemp -d ~/dev/ai-trash/probe.XXXXXX)      # NOT $TMPDIR, see below\n  mkdir -p \"$W/target/pkg\"; echo sentinel > \"$W/target/pkg/index.js\"\n  ln -sfn \"$W/target\" \"$W/link\"\n  CLAUDECODE=1 /usr/local/bin/rm -f \"$W/link\"; echo \"exit=$?\"\n  ls -l \"$W\"                       # link STILL PRESENT, target GONE\n  ls -d ~/.Trash/target*           # target moved here\n  xattr -p com.ai-trash.original-path ~/.Trash/target   # the RESOLVED path\n  ```\n\n  Observed on 30 August 2026, ai-trash 1.6.26 in the repo, `ai-trash version` on PATH reporting 1.6.22:\n\n  ```\n  exit code            : 1\n  stderr               : rm: .../wrapper/link: is a directory\n  symlink after        : STILL PRESENT\n  target contents after: DESTROYED\n  trash original-path  : .../wrapper/target        <- the target, not the link\n  ```\n\n  `/bin/rm -f` on an identical fixture, same assertions: exit 0, symlink gone, target INTACT. That negative control is what makes the reading a fact about the wrapper rather than about `rm -f` on symlinks in general, and any test written for this must keep it.\n\n  **The fixture must not live under `$TMPDIR`.** `_matches_bypass_pattern` is called with `abs`, the realpath of the operand, and `^/private/var/folders/` is a bypass pattern, so a `$TMPDIR` fixture short-circuits to `/bin/rm` and hides the defect. This is not incidental: the 30 August symlink sat under `/private/tmp` (bypassed) and pointed into `~/dev` (not bypassed), and the resolved side is what decided.\n\n  ## Where it is, by line\n\n  Three places disagree about what a symlink is:\n\n  1. `rm_wrapper.sh:383` prints `rm: $path: is a directory` from a bare `[[ -d \"$path\" ]]`, which follows symlinks. Wrong on its own: real `rm` does not say this for a symlink-to-directory.\n  2. `rm_wrapper.sh:394` classifies correctly with `[[ ! -L \"$path\" ]] && [[ -d \"$path\" ]]`, so the symlink lands in `files` to be trashed **as a file**.\n  3. `ai-trash-lib.sh:1006` and `:1125` then compute `abs=$(realpath \"$f\")`, and on the macOS boot volume `move_to_ai_trash` routes the operand through `FSMoveObjectToTrashSync` (`ai-trash-lib.sh:842-877`), which follows the symlink and takes the target. `_mv_file_to_ai_trash_dir` (the non-boot path) uses `mv \"$f\" \"$dest\"`, which does NOT follow, so the two macOS paths already disagree with each other as well.\n\n  Note that `realpath` is used for two different jobs: deciding bypass, and recording `com.ai-trash.original-path`. Both currently get the fully resolved path. Whether bypass should match the link path, the resolved path, or both is a real design question and part of this task; today it matches only the resolved path, which is what let a `/private/tmp` operand escape the `/private/tmp` bypass.\n\n  ## What done looks like\n\n  - `rm <symlink>` removes the symlink and never touches its target, for a symlink to a directory, to a file, and dangling; with and without `-f`, `-r`, `-d`; and with the symlink named with and without a trailing slash. A trailing slash on a symlink-to-directory is its own case with its own POSIX answer, so decide it deliberately and cover it.\n  - The `is a directory` error at `rm_wrapper.sh:383` no longer fires for a symlink.\n  - `rmdir` and `unlink` entry points are checked for the same shape in the same change, not filed as follow-ups. `rm_wrapper.sh:250-251` already rejects symlinks for `rmdir`, which is the correct behaviour and is the model.\n  - Both macOS trash paths (boot volume via `FSMoveObjectToTrashSync`, other volumes via `mv`) and the Linux path agree, since they currently do not.\n  - Tests live with the repo's existing suite (`test.sh` / `run-all-tests.sh`) and each new case carries the `/bin/rm` negative control described above. Run `run-all-tests.sh` once at the end, not per case.\n  - The fix is reinstalled to `/usr/local/bin` (`install.sh`) and the reproduction above is re-run against the installed copy, since `/usr/local/bin` is what agents actually invoke.\n\n  ## Why this matters more than a lost `node_modules`\n\n  The blast radius is whatever the link points at. **On 20 August 2026 at 12:20:42Z the same command moved an entire git repository, `/Users/user/dev/secretary-ai`, to `~/.Trash/secretary-ai`**; it was noticed within a minute and restored with `mv`, `git fsck` clean. On 30 August at 19:35:01Z it took `/Users/user/dev/secretary-ai/node_modules` (299 packages), killing every node verification gate in an active legal matter three minutes before a date-bound package was checked. Neither event was recorded anywhere until now, which is why the second one was investigated from scratch.\n\n  Full evidence, the runnable reproduction with both controls, and the transcript citations: `/Users/user/dev/secretary-ai/deliverables/t_260830_214622_540/` (`FINDING.md`, `reproduce-rm-symlink-dir.sh`, `reproduce-rm-symlink-dir.log`).\n\n  ## One thing not to do\n\n  Do not fix this by adding `node_modules` or any other path to a bypass list. The operand's name is irrelevant; the defect is that a symlink operand is resolved before it is acted on.\n\n  ## Verify\n  - If the task produced repository changes, confirm the work is committed and cite the commit hash in the `q done --reason`.\n  - If no commit is required, confirm the task type justifies that and the `q done --reason` explains why.\n  - When a commit is cited, confirm it touches files or project state relevant to this task.\n  - Run the task-appropriate tests, checks, or user-visible smoke verification and confirm the observed result.\n- [ ] \n  ---\n\n  ## Owner action\n\n  Landing the fix in `/usr/local/bin` needs an interactive sudo password\n  (`sudo -n` already confirmed to exit 1 in this session), which is irreducibly\n  the owner's step. The commands below match the outstanding `reason` field\n  exactly: install, then hand the task back for verification and commit.\n\n  ```sh\n  cd /Users/user/dev/ai-trash && bash install.sh\n  /Users/user/bin/q move t_260830_221351_489 --to autorun --reason \"Owner ran install.sh; verify the /usr/local/bin reproduction from the task body and commit the fix.\"\n  ```",
+  "content": "- [ ] # `rm <symlink-to-directory>` trashes the target instead of unlinking the symlink\n\n  Repository: `/Users/user/dev/ai-trash`. Installed copies at `/usr/local/bin/rm_wrapper.sh` and `/usr/local/bin/ai-trash-lib.sh` are byte-identical to the repo files (`cmp -s`, exit 0), so a fix here must be reinstalled to take effect.\n\n  ## The defect\n\n  When the wrapper is given a **symlink whose target is a directory**, it resolves the symlink and moves the **target** to the trash. The symlink itself survives. It also prints `is a directory` and exits 1, so the caller is told the removal failed while the target has in fact been destroyed.\n\n  Real `rm` unlinks a symlink-to-directory silently and exits 0, touching nothing the link points at. That difference is the whole bug: `rm` is a POSIX contract and the wrapper is meant to be transparent.\n\n  The fast path at `rm_wrapper.sh:55-74` execs `/bin/rm` for an ordinary interactive shell and falls through to the wrapper body only when `CLAUDECODE=1`, `CODEX_SANDBOX=seatbelt` or `OPENCLAW_SHELL=exec`. **So this is reachable only by an AI agent, which is why it has never been seen by hand and why it has now cost two real incidents.**\n\n  ## Reproduce it\n\n  ```bash\n  W=$(mktemp -d ~/dev/ai-trash/probe.XXXXXX)      # NOT $TMPDIR, see below\n  mkdir -p \"$W/target/pkg\"; echo sentinel > \"$W/target/pkg/index.js\"\n  ln -sfn \"$W/target\" \"$W/link\"\n  CLAUDECODE=1 /usr/local/bin/rm -f \"$W/link\"; echo \"exit=$?\"\n  ls -l \"$W\"                       # link STILL PRESENT, target GONE\n  ls -d ~/.Trash/target*           # target moved here\n  xattr -p com.ai-trash.original-path ~/.Trash/target   # the RESOLVED path\n  ```\n\n  Observed on 30 August 2026, ai-trash 1.6.26 in the repo, `ai-trash version` on PATH reporting 1.6.22:\n\n  ```\n  exit code            : 1\n  stderr               : rm: .../wrapper/link: is a directory\n  symlink after        : STILL PRESENT\n  target contents after: DESTROYED\n  trash original-path  : .../wrapper/target        <- the target, not the link\n  ```\n\n  `/bin/rm -f` on an identical fixture, same assertions: exit 0, symlink gone, target INTACT. That negative control is what makes the reading a fact about the wrapper rather than about `rm -f` on symlinks in general, and any test written for this must keep it.\n\n  **The fixture must not live under `$TMPDIR`.** `_matches_bypass_pattern` is called with `abs`, the realpath of the operand, and `^/private/var/folders/` is a bypass pattern, so a `$TMPDIR` fixture short-circuits to `/bin/rm` and hides the defect. This is not incidental: the 30 August symlink sat under `/private/tmp` (bypassed) and pointed into `~/dev` (not bypassed), and the resolved side is what decided.\n\n  ## Where it is, by line\n\n  Three places disagree about what a symlink is:\n\n  1. `rm_wrapper.sh:383` prints `rm: $path: is a directory` from a bare `[[ -d \"$path\" ]]`, which follows symlinks. Wrong on its own: real `rm` does not say this for a symlink-to-directory.\n  2. `rm_wrapper.sh:394` classifies correctly with `[[ ! -L \"$path\" ]] && [[ -d \"$path\" ]]`, so the symlink lands in `files` to be trashed **as a file**.\n  3. `ai-trash-lib.sh:1006` and `:1125` then compute `abs=$(realpath \"$f\")`, and on the macOS boot volume `move_to_ai_trash` routes the operand through `FSMoveObjectToTrashSync` (`ai-trash-lib.sh:842-877`), which follows the symlink and takes the target. `_mv_file_to_ai_trash_dir` (the non-boot path) uses `mv \"$f\" \"$dest\"`, which does NOT follow, so the two macOS paths already disagree with each other as well.\n\n  Note that `realpath` is used for two different jobs: deciding bypass, and recording `com.ai-trash.original-path`. Both currently get the fully resolved path. Whether bypass should match the link path, the resolved path, or both is a real design question and part of this task; today it matches only the resolved path, which is what let a `/private/tmp` operand escape the `/private/tmp` bypass.\n\n  ## What done looks like\n\n  - `rm <symlink>` removes the symlink and never touches its target, for a symlink to a directory, to a file, and dangling; with and without `-f`, `-r`, `-d`; and with the symlink named with and without a trailing slash. A trailing slash on a symlink-to-directory is its own case with its own POSIX answer, so decide it deliberately and cover it.\n  - The `is a directory` error at `rm_wrapper.sh:383` no longer fires for a symlink.\n  - `rmdir` and `unlink` entry points are checked for the same shape in the same change, not filed as follow-ups. `rm_wrapper.sh:250-251` already rejects symlinks for `rmdir`, which is the correct behaviour and is the model.\n  - Both macOS trash paths (boot volume via `FSMoveObjectToTrashSync`, other volumes via `mv`) and the Linux path agree, since they currently do not.\n  - Tests live with the repo's existing suite (`test.sh` / `run-all-tests.sh`) and each new case carries the `/bin/rm` negative control described above. Run `run-all-tests.sh` once at the end, not per case.\n  - The fix is reinstalled to `/usr/local/bin` (`install.sh`) and the reproduction above is re-run against the installed copy, since `/usr/local/bin` is what agents actually invoke.\n\n  ## Why this matters more than a lost `node_modules`\n\n  The blast radius is whatever the link points at. **On 20 August 2026 at 12:20:42Z the same command moved an entire git repository, `/Users/user/dev/secretary-ai`, to `~/.Trash/secretary-ai`**; it was noticed within a minute and restored with `mv`, `git fsck` clean. On 30 August at 19:35:01Z it took `/Users/user/dev/secretary-ai/node_modules` (299 packages), killing every node verification gate in an active legal matter three minutes before a date-bound package was checked. Neither event was recorded anywhere until now, which is why the second one was investigated from scratch.\n\n  Full evidence, the runnable reproduction with both controls, and the transcript citations: `/Users/user/dev/secretary-ai/deliverables/t_260830_214622_540/` (`FINDING.md`, `reproduce-rm-symlink-dir.sh`, `reproduce-rm-symlink-dir.log`).\n\n  ## One thing not to do\n\n  Do not fix this by adding `node_modules` or any other path to a bypass list. The operand's name is irrelevant; the defect is that a symlink operand is resolved before it is acted on.\n\n  ## Verify\n  - If the task produced repository changes, confirm the work is committed and cite the commit hash in the `q done --reason`.\n  - If no commit is required, confirm the task type justifies that and the `q done --reason` explains why.\n  - When a commit is cited, confirm it touches files or project state relevant to this task.\n  - Run the task-appropriate tests, checks, or user-visible smoke verification and confirm the observed result.\n---\n\n## Owner action\n\nFix committed as `2ccdcea` (symlink operands acted on as the link on every path; restore puts a trashed link back at its own path; `run-all-tests.sh` exit 0 on 2026-09-25). Only the install into root-owned `/usr/local/bin` is left, and it needs your sudo password. The first line refuses to install unless the installed files match that commit exactly.\n\n```sh\ncd /Users/user/dev/ai-trash && git diff --quiet 2ccdcea -- ai-trash-lib.sh rm_wrapper.sh ai-trash git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash-cleanup && bash install.sh\n/Users/user/bin/q move t_260830_221351_489 --to autorun --reason \"Owner ran install.sh at 2ccdcea; re-run the /usr/local/bin reproduction from the task body and close.\"\n```",
   "stage": "needs-input",
   "agent": null,
-  "status_at": "2026-08-31T08:30:26Z",
-  "reason": "GENUINE OWNER GATE verified 2026-09-14: repository/install cmp exits 1 for rm_wrapper.sh, ai-trash-lib.sh, and ai-trash, the installed ai-trash still reports 1.6.22, the root-owned active files are unwritable, and sudo -n exits 1; run the task's Owner action command batch to install the prepared fix and return it for installed verification.",
+  "status_at": "2026-09-25T08:50:40Z",
+  "reason": "Fix committed at 2ccdcea, run-all-tests.sh exit 0; install.sh must sudo cp into root-owned /usr/local/bin and sudo -n exits 1. Owner runs the ## Owner action block, then the task returns to autorun for the installed-copy reproduction.",
   "worker": null,
   "reviewed_at": null,
   "depends_on": [],
@@ -263,6 +263,204 @@
           "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
         }
       ]
+    },
+    {
+      "ts": "2026-09-25T07:50:00Z",
+      "action": "appended",
+      "actor": "claude",
+      "user": "user",
+      "pid": 80200,
+      "stage": "needs-input",
+      "brief_invalidated": "false",
+      "invoker": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd",
+      "ancestors": [
+        {
+          "pid": 80198,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd"
+        },
+        {
+          "pid": 80187,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd"
+        },
+        {
+          "pid": 77531,
+          "comm": "/Users/user/.loc",
+          "args": "/Users/user/.local/bin/claude --dangerously-skip-permissions --exclude-dynamic-system-prompt-sections"
+        },
+        {
+          "pid": 76822,
+          "comm": "-zsh",
+          "args": "-zsh"
+        },
+        {
+          "pid": 76800,
+          "comm": "login",
+          "args": "login -pfl user /bin/bash -c exec -la zsh /bin/zsh"
+        },
+        {
+          "pid": 26963,
+          "comm": "/System/Applicat",
+          "args": "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+        }
+      ],
+      "claude": {
+        "claudecode": "1",
+        "entrypoint": "cli",
+        "execpath": "/Users/user/.local/share/claude/versions/2.1.282",
+        "session_id": "de3c2ea1-2649-4aff-acac-4fd4767aa671"
+      }
+    },
+    {
+      "ts": "2026-09-25T07:50:02Z",
+      "action": "moved",
+      "actor": "claude",
+      "user": "user",
+      "pid": 81083,
+      "from": "needs-input",
+      "to": "current",
+      "reason": "Owner action failed review 2026-09-25; rework per the appended section, then re-park",
+      "prev_reason": "GENUINE OWNER GATE verified 2026-09-14: repository/install cmp exits 1 for rm_wrapper.sh, ai-trash-lib.sh, and ai-trash, the installed ai-trash still reports 1.6.22, the root-owned active files are unwritable, and sudo -n exits 1; run the task's Owner action command batch to install the prepared fix and return it for installed verification.",
+      "invoker": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd",
+      "ancestors": [
+        {
+          "pid": 80198,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd"
+        },
+        {
+          "pid": 80187,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790308731167-cl6km0.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'W=$(ls -dt \"${TMPDIR:-/private/tmp}\"/ownfix2.* | head -1); for pair in ai-trash:n5 securityStuff:n99 securityStuff:n18; do p=${pair%%:*}; t=${pair##*:}; (cd \"$HOME/dev/$p\" && q append $t -f \"$W/$t.md\" >/dev/null 2>&1 && q move $t --to autorun --reason \"Owner action failed review 2026-09-25; rework per the appended section, then re-park\" >/dev/null 2>&1; printf '\"'\"'%s %s '\"'\"' $p $t; q show $t 2>&1 | grep -m1 '\"'\"'^stage'\"'\"'); done' < /dev/null && pwd -P >| /tmp/claude-178c-cwd"
+        },
+        {
+          "pid": 77531,
+          "comm": "/Users/user/.loc",
+          "args": "/Users/user/.local/bin/claude --dangerously-skip-permissions --exclude-dynamic-system-prompt-sections"
+        },
+        {
+          "pid": 76822,
+          "comm": "-zsh",
+          "args": "-zsh"
+        },
+        {
+          "pid": 76800,
+          "comm": "login",
+          "args": "login -pfl user /bin/bash -c exec -la zsh /bin/zsh"
+        },
+        {
+          "pid": 26963,
+          "comm": "/System/Applicat",
+          "args": "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+        }
+      ],
+      "claude": {
+        "claudecode": "1",
+        "entrypoint": "cli",
+        "execpath": "/Users/user/.local/share/claude/versions/2.1.282",
+        "session_id": "de3c2ea1-2649-4aff-acac-4fd4767aa671"
+      }
+    },
+    {
+      "ts": "2026-09-25T08:06:37Z",
+      "action": "moved",
+      "actor": "queue-runner",
+      "user": "user",
+      "pid": 60207,
+      "from": "current",
+      "to": "in-progress",
+      "invoker": "bash /Users/user/dev/queue-runner/queue-runner.sh",
+      "ancestors": [
+        {
+          "pid": 60074,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        },
+        {
+          "pid": 4855,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        }
+      ]
+    },
+    {
+      "ts": "2026-09-25T08:48:02Z",
+      "action": "updated",
+      "actor": "claude",
+      "user": "user",
+      "pid": 57748,
+      "stage": "in-progress",
+      "brief_invalidated": "false",
+      "invoker": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790323654445-p6n36d.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd /Users/user/dev/ai-trash; F=\"$QUEUE_RUNNER_DELIVERABLES_DIR/new-content.md\"; python3 - \"$F\" <<'\"'\"'PY'\"'\"'\\012import sys,re\\012p=sys.argv[1]; s=open(p).read()\\012s=s.replace('\"'\"'- [ ] \\n  ---\\n\\n---\\n\\n## Owner action'\"'\"','\"'\"'---\\n\\n## Owner action'\"'\"',1)\\012open(p,'\"'\"'w'\"'\"').write(s)\\012PY\\012grep -n -B3 '\"'\"'## Owner action'\"'\"' \"$F\"; /Users/user/bin/q set-content t_260830_221351_489 -f \"$F\" --live-worker-ok && /Users/user/bin/q move t_260830_221351_489 --to needs-input --category external-dep --reason \"Fix committed at 2ccdcea and full suite green; install into root-owned /usr/local/bin needs the owner'\"'\"'s sudo password (sudo -n exits 1). Commands in ## Owner action.\" 2>&1 | tail -3' && pwd -P >| /tmp/claude-e710-cwd",
+      "ancestors": [
+        {
+          "pid": 57630,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790323654445-p6n36d.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd /Users/user/dev/ai-trash; F=\"$QUEUE_RUNNER_DELIVERABLES_DIR/new-content.md\"; python3 - \"$F\" <<'\"'\"'PY'\"'\"'\\012import sys,re\\012p=sys.argv[1]; s=open(p).read()\\012s=s.replace('\"'\"'- [ ] \\n  ---\\n\\n---\\n\\n## Owner action'\"'\"','\"'\"'---\\n\\n## Owner action'\"'\"',1)\\012open(p,'\"'\"'w'\"'\"').write(s)\\012PY\\012grep -n -B3 '\"'\"'## Owner action'\"'\"' \"$F\"; /Users/user/bin/q set-content t_260830_221351_489 -f \"$F\" --live-worker-ok && /Users/user/bin/q move t_260830_221351_489 --to needs-input --category external-dep --reason \"Fix committed at 2ccdcea and full suite green; install into root-owned /usr/local/bin needs the owner'\"'\"'s sudo password (sudo -n exits 1). Commands in ## Owner action.\" 2>&1 | tail -3' && pwd -P >| /tmp/claude-e710-cwd"
+        },
+        {
+          "pid": 88739,
+          "comm": "/Users/user/.loc",
+          "args": "/Users/user/.local/bin/claude --dangerously-skip-permissions --strict-mcp-config --mcp-config /Users/user/dev/queue-runner/config/worker-mcp-servers.json --model opus --output-format stream-json --verbose --exclude-dynamic-system-prompt-sections --input-format text -p"
+        },
+        {
+          "pid": 88737,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        },
+        {
+          "pid": 60074,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        }
+      ],
+      "claude": {
+        "claudecode": "1",
+        "entrypoint": "sdk-cli",
+        "execpath": "/Users/user/.local/share/claude/versions/2.1.282",
+        "session_id": "fde07f50-8afd-4ad3-b087-af16b6e433e5"
+      }
+    },
+    {
+      "ts": "2026-09-25T08:50:42Z",
+      "action": "moved",
+      "actor": "claude",
+      "user": "user",
+      "pid": 22119,
+      "from": "in-progress",
+      "to": "needs-input",
+      "reason": "Fix committed at 2ccdcea, run-all-tests.sh exit 0; install.sh must sudo cp into root-owned /usr/local/bin and sudo -n exits 1. Owner runs the ## Owner action block, then the task returns to autorun for the installed-copy reproduction.",
+      "category": "owner-commands",
+      "invoker": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790323654445-p6n36d.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd /Users/user/dev/ai-trash; /Users/user/bin/q move t_260830_221351_489 --to needs-input --category owner-commands --reason \"Fix committed at 2ccdcea, run-all-tests.sh exit 0; install.sh must sudo cp into root-owned /usr/local/bin and sudo -n exits 1. Owner runs the ## Owner action block, then the task returns to autorun for the installed-copy reproduction.\" 2>&1 | tail -3; /Users/user/bin/q show t_260830_221351_489 | sed -n 2p; git status --porcelain' < /dev/null && pwd -P >| /tmp/claude-2f88-cwd",
+      "ancestors": [
+        {
+          "pid": 22096,
+          "comm": "/bin/zsh",
+          "args": "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1790323654445-p6n36d.sh 2>/dev/null || true && setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd /Users/user/dev/ai-trash; /Users/user/bin/q move t_260830_221351_489 --to needs-input --category owner-commands --reason \"Fix committed at 2ccdcea, run-all-tests.sh exit 0; install.sh must sudo cp into root-owned /usr/local/bin and sudo -n exits 1. Owner runs the ## Owner action block, then the task returns to autorun for the installed-copy reproduction.\" 2>&1 | tail -3; /Users/user/bin/q show t_260830_221351_489 | sed -n 2p; git status --porcelain' < /dev/null && pwd -P >| /tmp/claude-2f88-cwd"
+        },
+        {
+          "pid": 88739,
+          "comm": "/Users/user/.loc",
+          "args": "/Users/user/.local/bin/claude --dangerously-skip-permissions --strict-mcp-config --mcp-config /Users/user/dev/queue-runner/config/worker-mcp-servers.json --model opus --output-format stream-json --verbose --exclude-dynamic-system-prompt-sections --input-format text -p"
+        },
+        {
+          "pid": 88737,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        },
+        {
+          "pid": 60074,
+          "comm": "bash",
+          "args": "bash /Users/user/dev/queue-runner/queue-runner.sh"
+        }
+      ],
+      "claude": {
+        "claudecode": "1",
+        "entrypoint": "sdk-cli",
+        "execpath": "/Users/user/.local/share/claude/versions/2.1.282",
+        "session_id": "fde07f50-8afd-4ad3-b087-af16b6e433e5"
+      }
     }
   ],
   "tags": {
