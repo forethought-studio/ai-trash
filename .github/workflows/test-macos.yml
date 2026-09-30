@@ -12,6 +12,10 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test-cleanup-agent.sh'
+      - 'install.sh'
+      - 'com.ai-trash.cleanup.plist'
+      - 'scripts/install-cleanup-agent.sh'
       - '.github/workflows/test-macos.yml'
   pull_request:
     paths:
@@ -24,6 +28,10 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test-cleanup-agent.sh'
+      - 'install.sh'
+      - 'com.ai-trash.cleanup.plist'
+      - 'scripts/install-cleanup-agent.sh'
   workflow_dispatch:
 
 jobs:
@@ -33,6 +41,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run test suite
         run: bash test.sh
+      - name: Run cleanup LaunchAgent tests
+        run: bash test-cleanup-agent.sh
 
   test-linux:
     runs-on: ubuntu-latest
@@ -40,3 +50,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run test suite
         run: bash test.sh
+      - name: Run cleanup LaunchAgent tests
+        run: bash test-cleanup-agent.sh

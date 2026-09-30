@@ -131,12 +131,13 @@ fi
 # ─── Cleanup scheduler ─────────────────────────────────────────────────
 
 if [[ "$PLATFORM" == "Darwin" ]]; then
-  AGENT_DIR="$HOME/Library/LaunchAgents"
   AGENT_LABEL="com.ai-trash.cleanup"
-  AGENT_PLIST="$AGENT_DIR/${AGENT_LABEL}.plist"
 
-  mkdir -p "$AGENT_DIR"
-  cp "$SCRIPT_DIR/com.ai-trash.cleanup.plist" "$AGENT_PLIST"
+  # Render the plist from its template (launchd expands no $HOME or ~, and the
+  # failure log must live in ~/Library/Logs/ai-trash, not /tmp), create the log
+  # directory, and learn where the plist landed. It refuses a destination that
+  # cannot hold evidence, which aborts the install with its own message.
+  AGENT_PLIST=$(bash "$SCRIPT_DIR/scripts/install-cleanup-agent.sh")
 
   # Unload first in case of re-install
   launchctl unload "$AGENT_PLIST" 2>/dev/null || true

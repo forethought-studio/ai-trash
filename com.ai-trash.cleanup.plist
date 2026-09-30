@@ -1,4 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!--
+Cleanup LaunchAgent (purges ai-trash items past RETENTION_DAYS every 6 hours).
+
+This file is a TEMPLATE: the log-directory placeholder in StandardErrorPath is filled
+in at install time by scripts/install-cleanup-agent.sh, because a launchd plist has no
+variable or tilde expansion and the log has to live in the user's own Library, never in
+/tmp, which is emptied at reboot and by cleaners, taking the only record of a failed
+purge with it. launchd creates the log file but not its directory, so the installer
+creates that too. Keep the placeholder out of this comment: the installer would
+substitute it here as well.
+
+stdout is left unset on purpose: the cleanup prints nothing on success, and every
+diagnostic it emits goes to stderr.
+
+Install / reload: ./install.sh
+-->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -12,6 +28,6 @@
     <key>StartInterval</key>
     <integer>21600</integer>
     <key>StandardErrorPath</key>
-    <string>/tmp/ai-trash-cleanup.err</string>
+    <string>__LOG_DIRECTORY__/cleanup.err</string>
 </dict>
 </plist>

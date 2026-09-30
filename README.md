@@ -67,7 +67,7 @@ git clone https://github.com/forethought-studio/ai-trash.git
 cd ai-trash && ./install.sh
 ```
 
-The installer copies `rm_wrapper.sh`, `ai-trash`, and `ai-trash-cleanup` to the bin directory, symlinks `rm` and `rmdir` to the wrapper, and sets up the cleanup scheduler (LaunchAgent on macOS, cron on Linux).
+The installer copies `rm_wrapper.sh`, `ai-trash`, and `ai-trash-cleanup` to the bin directory, symlinks `rm` and `rmdir` to the wrapper, and sets up the cleanup scheduler (LaunchAgent on macOS, cron on Linux). On macOS the scheduler's failure log is `~/Library/Logs/ai-trash/cleanup.err` (launchd does not expand `~`, so the installer renders the absolute path into the plist).
 
 **Windows (PowerShell)**
 
