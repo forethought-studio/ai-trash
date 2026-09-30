@@ -135,9 +135,11 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
 
   # Render the plist from its template (launchd expands no $HOME or ~, and the
   # failure log must live in ~/Library/Logs/ai-trash, not /tmp), create the log
-  # directory, and learn where the plist landed. It refuses a destination that
-  # cannot hold evidence, which aborts the install with its own message.
-  AGENT_PLIST=$(bash "$SCRIPT_DIR/scripts/install-cleanup-agent.sh")
+  # directory, and learn where the plist landed. AI_TRASH_BIN_DIR names the directory
+  # ai-trash-cleanup was just copied into, so the agent runs that file and not a
+  # hard-coded /usr/local/bin one. It refuses a destination that cannot hold evidence,
+  # which aborts the install with its own message.
+  AGENT_PLIST=$(AI_TRASH_BIN_DIR="$BIN" bash "$SCRIPT_DIR/scripts/install-cleanup-agent.sh")
 
   # Unload first in case of re-install
   launchctl unload "$AGENT_PLIST" 2>/dev/null || true

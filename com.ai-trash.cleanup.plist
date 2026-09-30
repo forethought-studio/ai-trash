@@ -2,13 +2,15 @@
 <!--
 Cleanup LaunchAgent (purges ai-trash items past RETENTION_DAYS every 6 hours).
 
-This file is a TEMPLATE: the log-directory placeholder in StandardErrorPath is filled
-in at install time by scripts/install-cleanup-agent.sh, because a launchd plist has no
-variable or tilde expansion and the log has to live in the user's own Library, never in
-/tmp, which is emptied at reboot and by cleaners, taking the only record of a failed
-purge with it. launchd creates the log file but not its directory, so the installer
-creates that too. Keep the placeholder out of this comment: the installer would
-substitute it here as well.
+This file is a TEMPLATE: the two directory placeholders, in ProgramArguments and in
+StandardErrorPath, are filled in at install time by scripts/install-cleanup-agent.sh,
+because a launchd plist has no variable or tilde expansion. The program path is the bin
+directory install.sh actually installed ai-trash-cleanup into (/opt/homebrew/bin or
+/usr/local/bin, chosen from PATH order), so it cannot be written down here. The log has
+to live in the user's own Library, never in /tmp, which is emptied at reboot and by
+cleaners, taking the only record of a failed purge with it. launchd creates the log file
+but not its directory, so the installer creates that too. Keep both placeholders out of
+this comment: the installer would substitute them here as well.
 
 stdout is left unset on purpose: the cleanup prints nothing on success, and every
 diagnostic it emits goes to stderr.
@@ -23,7 +25,7 @@ Install / reload: ./install.sh
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/usr/local/bin/ai-trash-cleanup</string>
+        <string>__BIN_DIRECTORY__/ai-trash-cleanup</string>
     </array>
     <key>StartInterval</key>
     <integer>21600</integer>
