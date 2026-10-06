@@ -263,9 +263,9 @@ injected"
 
 # ─── install.sh routes the plist through the renderer ──────────────────
 
-# install.sh needs sudo to place binaries, so it cannot run here. What it must not do
-# is copy the template to LaunchAgents verbatim, which would install the unrendered
-# placeholder as a literal path launchd cannot use.
+# The complete writable-prefix installer path is exercised by test_install.py. Keep this
+# structural assertion beside the renderer contracts so a future installer rewrite cannot
+# bypass rendering and copy the placeholder-bearing template verbatim.
 if grep -q 'scripts/install-cleanup-agent.sh' "$REPO_DIR/install.sh" \
    && ! grep -Eq 'cp[[:space:]].*com\.ai-trash\.cleanup\.plist' "$REPO_DIR/install.sh"; then
   _pass "install.sh: renders the cleanup plist through scripts/install-cleanup-agent.sh, no verbatim copy"
@@ -275,7 +275,8 @@ fi
 
 # The renderer only helps if install.sh tells it where it installed: without this the
 # agent silently falls back to /usr/local/bin whatever $BIN was.
-if grep -Eq 'AI_TRASH_BIN_DIR="\$BIN"[[:space:]]+bash[[:space:]].*scripts/install-cleanup-agent\.sh' "$REPO_DIR/install.sh"; then
+bin_renderer_pattern="AI_TRASH_BIN_DIR=\"\\\$BIN\"[[:space:]]+bash[[:space:]].*scripts/install-cleanup-agent\\.sh"
+if grep -Eq "$bin_renderer_pattern" "$REPO_DIR/install.sh"; then
   _pass "install.sh: passes its chosen bin directory to the renderer as AI_TRASH_BIN_DIR"
 else
   _fail "install.sh: does not pass AI_TRASH_BIN_DIR=\"\$BIN\" on the scripts/install-cleanup-agent.sh call"

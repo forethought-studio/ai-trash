@@ -20,42 +20,57 @@ fi
 PLATFORM=$(uname -s)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+_refuse() {
+  echo "install: $*" >&2
+  exit 2
+}
+
 # ─── Detect install prefix ─────────────────────────────────────────────
 
-if [[ "$PLATFORM" == "Darwin" ]]; then
-  # macOS candidates — PATH ordering decides which wins
-  CANDIDATES=(/opt/homebrew/bin /usr/local/bin)
+if [[ ${AI_TRASH_INSTALL_BIN+x} ]]; then
+  [[ -n "$AI_TRASH_INSTALL_BIN" && "$AI_TRASH_INSTALL_BIN" == /* ]] \
+    || _refuse "AI_TRASH_INSTALL_BIN must be an absolute path, got '$AI_TRASH_INSTALL_BIN'"
+  [[ "$AI_TRASH_INSTALL_BIN" != *$'\n'* ]] \
+    || _refuse "AI_TRASH_INSTALL_BIN must not contain a newline"
+  BIN="$AI_TRASH_INSTALL_BIN"
+  CANDIDATES=("$BIN")
 else
-  CANDIDATES=(/usr/local/bin)
-fi
-
-# Walk PATH to find which candidate appears first
-BIN=""
-while IFS= read -r dir; do
-  for c in "${CANDIDATES[@]}"; do
-    if [[ "$dir" == "$c" && -d "$c" ]]; then
-      BIN="$c"
-      break 2
-    fi
-  done
-done < <(echo "$PATH" | tr ':' '\n')
-
-# Fallback if no candidate is in PATH
-if [[ -z "$BIN" ]]; then
-  if [[ -d /opt/homebrew/bin ]]; then
-    BIN=/opt/homebrew/bin
+  if [[ "$PLATFORM" == "Darwin" ]]; then
+    # PATH ordering decides which macOS candidate wins.
+    CANDIDATES=(/opt/homebrew/bin /usr/local/bin)
   else
-    BIN=/usr/local/bin
+    CANDIDATES=(/usr/local/bin)
   fi
-  echo "warning: neither /opt/homebrew/bin nor /usr/local/bin found in PATH."
-  echo "         Installing to $BIN — add it to your PATH for rm to work."
+
+  # Walk PATH to find which candidate appears first
+  BIN=""
+  while IFS= read -r dir; do
+    for c in "${CANDIDATES[@]}"; do
+      if [[ "$dir" == "$c" && -d "$c" ]]; then
+        BIN="$c"
+        break 2
+      fi
+    done
+  done < <(echo "$PATH" | tr ':' '\n')
+
+  # Fallback if no candidate is in PATH
+  if [[ -z "$BIN" ]]; then
+    if [[ -d /opt/homebrew/bin ]]; then
+      BIN=/opt/homebrew/bin
+    else
+      BIN=/usr/local/bin
+    fi
+    echo "warning: neither /opt/homebrew/bin nor /usr/local/bin found in PATH."
+    echo "         Installing to $BIN. Add it to your PATH for rm to work."
+  fi
 fi
+[[ -d "$BIN" ]] || _refuse "install directory does not exist: $BIN"
 
 # ─── Preflight ─────────────────────────────────────────────────────────
 
 # Check that $BIN comes before /bin in PATH
-path_our=$(echo "$PATH" | tr ':' '\n' | grep -nx "$BIN"  | head -1 | cut -d: -f1)
-path_bin=$(echo "$PATH" | tr ':' '\n' | grep -nx "/bin$" | head -1 | cut -d: -f1)
+path_our=$(echo "$PATH" | tr ':' '\n' | grep -nx "$BIN"  | head -1 | cut -d: -f1 || true)
+path_bin=$(echo "$PATH" | tr ':' '\n' | grep -nx "/bin$" | head -1 | cut -d: -f1 || true)
 if [[ -n "$path_our" && -n "$path_bin" && "$path_our" -gt "$path_bin" ]]; then
   echo "warning: /bin appears before $BIN in your PATH."
   echo "         The rm override won't intercept calls until this is fixed."
@@ -63,36 +78,61 @@ fi
 
 # ─── Install binaries ──────────────────────────────────────────────────
 
-echo "Installing to $BIN (may prompt for sudo)..."
+INSTALL_WITH_SUDO=0
+[[ -w "$BIN" ]] || INSTALL_WITH_SUDO=1
+
+_install_path() {
+  if [[ "$INSTALL_WITH_SUDO" == 1 ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+_remove_stale_path() {
+  local prefix="$1"
+  shift
+  if [[ -w "$prefix" ]]; then
+    /bin/rm -f "$@"
+  else
+    sudo /bin/rm -f "$@"
+  fi
+}
+
+if [[ "$INSTALL_WITH_SUDO" == 1 ]]; then
+  echo "Installing to $BIN (may prompt for sudo)..."
+else
+  echo "Installing to writable prefix $BIN..."
+fi
 
 # Back up existing rm if it isn't already our wrapper
 if [[ -f "$BIN/rm" && ! -L "$BIN/rm" ]]; then
-  sudo cp "$BIN/rm" "$BIN/rm_wrapper_old.sh"
+  _install_path cp "$BIN/rm" "$BIN/rm_wrapper_old.sh"
   echo "  backed up existing $BIN/rm → $BIN/rm_wrapper_old.sh"
 fi
 
-sudo cp "$SCRIPT_DIR/ai-trash-lib.sh"   "$BIN/ai-trash-lib.sh"
-sudo cp "$SCRIPT_DIR/rm_wrapper.sh"    "$BIN/rm_wrapper.sh"
-sudo cp "$SCRIPT_DIR/git_wrapper.sh"   "$BIN/git_wrapper.sh"
-sudo cp "$SCRIPT_DIR/find_wrapper.sh"  "$BIN/find_wrapper.sh"
-sudo cp "$SCRIPT_DIR/rsync_wrapper.sh" "$BIN/rsync_wrapper.sh"
-sudo cp "$SCRIPT_DIR/ai-trash-cleanup" "$BIN/ai-trash-cleanup"
-sudo cp "$SCRIPT_DIR/ai-trash"         "$BIN/ai-trash"
-sudo cp "$SCRIPT_DIR/scripts/check-path-shadows.sh" "$BIN/check-path-shadows.sh"
+_install_path cp "$SCRIPT_DIR/ai-trash-lib.sh"   "$BIN/ai-trash-lib.sh"
+_install_path cp "$SCRIPT_DIR/rm_wrapper.sh"    "$BIN/rm_wrapper.sh"
+_install_path cp "$SCRIPT_DIR/git_wrapper.sh"   "$BIN/git_wrapper.sh"
+_install_path cp "$SCRIPT_DIR/find_wrapper.sh"  "$BIN/find_wrapper.sh"
+_install_path cp "$SCRIPT_DIR/rsync_wrapper.sh" "$BIN/rsync_wrapper.sh"
+_install_path cp "$SCRIPT_DIR/ai-trash-cleanup" "$BIN/ai-trash-cleanup"
+_install_path cp "$SCRIPT_DIR/ai-trash"         "$BIN/ai-trash"
+_install_path cp "$SCRIPT_DIR/scripts/check-path-shadows.sh" "$BIN/check-path-shadows.sh"
 
-sudo chmod 755 "$BIN/ai-trash-lib.sh" "$BIN/rm_wrapper.sh" "$BIN/git_wrapper.sh" \
+_install_path chmod 755 "$BIN/ai-trash-lib.sh" "$BIN/rm_wrapper.sh" "$BIN/git_wrapper.sh" \
   "$BIN/find_wrapper.sh" "$BIN/rsync_wrapper.sh" "$BIN/ai-trash-cleanup" "$BIN/ai-trash" \
   "$BIN/check-path-shadows.sh"
 
 # Create rm, rmdir, and unlink symlinks
-sudo ln -sf "$BIN/rm_wrapper.sh" "$BIN/rm"
-sudo ln -sf "$BIN/rm_wrapper.sh" "$BIN/rmdir"
-sudo ln -sf "$BIN/rm_wrapper.sh" "$BIN/unlink"
+_install_path ln -sf "$BIN/rm_wrapper.sh" "$BIN/rm"
+_install_path ln -sf "$BIN/rm_wrapper.sh" "$BIN/rmdir"
+_install_path ln -sf "$BIN/rm_wrapper.sh" "$BIN/unlink"
 
 # Create git, find, and rsync symlinks
-sudo ln -sf "$BIN/git_wrapper.sh" "$BIN/git"
-sudo ln -sf "$BIN/find_wrapper.sh" "$BIN/find"
-sudo ln -sf "$BIN/rsync_wrapper.sh" "$BIN/rsync"
+_install_path ln -sf "$BIN/git_wrapper.sh" "$BIN/git"
+_install_path ln -sf "$BIN/find_wrapper.sh" "$BIN/find"
+_install_path ln -sf "$BIN/rsync_wrapper.sh" "$BIN/rsync"
 
 echo "  ai-trash-lib.sh installed (shared library)"
 echo "  rm_wrapper.sh installed"
@@ -183,9 +223,9 @@ fi
 # ─── Done ──────────────────────────────────────────────────────────────
 
 if [[ "$PLATFORM" == "Darwin" ]]; then
-  TRASH_EXAMPLE="~/.Trash"
+  TRASH_EXAMPLE="$HOME/.Trash"
 else
-  TRASH_EXAMPLE="~/.local/share/Trash/ai-trash/"
+  TRASH_EXAMPLE="$HOME/.local/share/Trash/ai-trash/"
 fi
 
 echo ""
@@ -206,12 +246,12 @@ for c in "${CANDIDATES[@]}"; do
   if [[ -f "$c/rm_wrapper.sh" ]] && grep -q "ai-trash" "$c/rm_wrapper.sh" 2>/dev/null; then
     echo "  removing stale install from $c"
     for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
-      sudo /bin/rm -f "$c/$f"
+      _remove_stale_path "$c" "$c/$f"
     done
     for cmd in rm rmdir unlink git find rsync; do
       target=$(readlink "$c/$cmd" 2>/dev/null || true)
       if [[ "$target" == *_wrapper* ]]; then
-        sudo /bin/rm -f "$c/$cmd"
+        _remove_stale_path "$c" "$c/$cmd"
       fi
     done
   fi

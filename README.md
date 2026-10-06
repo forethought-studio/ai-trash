@@ -69,6 +69,8 @@ cd ai-trash && ./install.sh
 
 The installer copies `rm_wrapper.sh`, `ai-trash`, and `ai-trash-cleanup` to the bin directory, symlinks `rm` and `rmdir` to the wrapper, and sets up the cleanup scheduler (LaunchAgent on macOS, cron on Linux). On macOS the scheduler's failure log is `~/Library/Logs/ai-trash/cleanup.err` (launchd does not expand `~`, so the installer renders the absolute path into the plist), and the agent runs the `ai-trash-cleanup` in the bin directory the installer chose (`/opt/homebrew/bin` or `/usr/local/bin`). `scripts/install-cleanup-agent.sh` renders both paths from `AI_TRASH_BIN_DIR`, `AI_TRASH_LOG_DIR` and `AI_TRASH_AGENT_DIR`; `install.sh` sets `AI_TRASH_BIN_DIR` for you.
 
+Set `AI_TRASH_INSTALL_BIN` to an existing absolute directory to select a different install prefix for installation or removal. A writable prefix is updated directly; `sudo` is used only when the selected directory is not writable by the current user.
+
 **Windows (PowerShell)**
 
 ```powershell

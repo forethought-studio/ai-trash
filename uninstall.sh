@@ -4,30 +4,55 @@ set -euo pipefail
 
 PLATFORM=$(uname -s)
 
+_refuse() {
+  echo "uninstall: $*" >&2
+  exit 2
+}
+
 # Match the same BIN detection as install.sh
-if [[ "$PLATFORM" == "Darwin" ]]; then
-  CANDIDATES=(/opt/homebrew/bin /usr/local/bin)
+if [[ ${AI_TRASH_INSTALL_BIN+x} ]]; then
+  [[ -n "$AI_TRASH_INSTALL_BIN" && "$AI_TRASH_INSTALL_BIN" == /* ]] \
+    || _refuse "AI_TRASH_INSTALL_BIN must be an absolute path, got '$AI_TRASH_INSTALL_BIN'"
+  [[ "$AI_TRASH_INSTALL_BIN" != *$'\n'* ]] \
+    || _refuse "AI_TRASH_INSTALL_BIN must not contain a newline"
+  BIN="$AI_TRASH_INSTALL_BIN"
+  CANDIDATES=("$BIN")
 else
-  CANDIDATES=(/usr/local/bin)
-fi
-
-BIN=""
-while IFS= read -r dir; do
-  for c in "${CANDIDATES[@]}"; do
-    if [[ "$dir" == "$c" && -d "$c" ]]; then
-      BIN="$c"
-      break 2
-    fi
-  done
-done < <(echo "$PATH" | tr ':' '\n')
-
-if [[ -z "$BIN" ]]; then
-  if [[ -d /opt/homebrew/bin ]]; then
-    BIN=/opt/homebrew/bin
+  if [[ "$PLATFORM" == "Darwin" ]]; then
+    CANDIDATES=(/opt/homebrew/bin /usr/local/bin)
   else
-    BIN=/usr/local/bin
+    CANDIDATES=(/usr/local/bin)
+  fi
+
+  BIN=""
+  while IFS= read -r dir; do
+    for c in "${CANDIDATES[@]}"; do
+      if [[ "$dir" == "$c" && -d "$c" ]]; then
+        BIN="$c"
+        break 2
+      fi
+    done
+  done < <(echo "$PATH" | tr ':' '\n')
+
+  if [[ -z "$BIN" ]]; then
+    if [[ -d /opt/homebrew/bin ]]; then
+      BIN=/opt/homebrew/bin
+    else
+      BIN=/usr/local/bin
+    fi
   fi
 fi
+[[ -d "$BIN" ]] || _refuse "install directory does not exist: $BIN"
+
+_mutate_prefix() {
+  local prefix="$1"
+  shift
+  if [[ -w "$prefix" ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
 
 echo "Uninstalling ai-trash..."
 
@@ -59,31 +84,15 @@ fi
 for cmd in rm rmdir unlink; do
   target=$(readlink "$BIN/$cmd" 2>/dev/null || true)
   if [[ "$target" == *rm_wrapper* ]]; then
-    sudo /bin/rm -f "$BIN/$cmd"
+    _mutate_prefix "$BIN" /bin/rm -f "$BIN/$cmd"
     echo "  removed $BIN/$cmd"
   fi
 done
 
-for cmd in git; do
+for cmd in git find rsync; do
   target=$(readlink "$BIN/$cmd" 2>/dev/null || true)
-  if [[ "$target" == *git_wrapper* ]]; then
-    sudo /bin/rm -f "$BIN/$cmd"
-    echo "  removed $BIN/$cmd"
-  fi
-done
-
-for cmd in find; do
-  target=$(readlink "$BIN/$cmd" 2>/dev/null || true)
-  if [[ "$target" == *find_wrapper* ]]; then
-    sudo /bin/rm -f "$BIN/$cmd"
-    echo "  removed $BIN/$cmd"
-  fi
-done
-
-for cmd in rsync; do
-  target=$(readlink "$BIN/$cmd" 2>/dev/null || true)
-  if [[ "$target" == *rsync_wrapper* ]]; then
-    sudo /bin/rm -f "$BIN/$cmd"
+  if [[ "$target" == *"${cmd}_wrapper"* ]]; then
+    _mutate_prefix "$BIN" /bin/rm -f "$BIN/$cmd"
     echo "  removed $BIN/$cmd"
   fi
 done
@@ -92,14 +101,14 @@ done
 
 for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash-cleanup ai-trash check-path-shadows.sh; do
   if [[ -f "$BIN/$f" ]]; then
-    sudo /bin/rm -f "$BIN/$f"
+    _mutate_prefix "$BIN" /bin/rm -f "$BIN/$f"
     echo "  removed $BIN/$f"
   fi
 done
 
 # Restore backed-up wrapper if present
 if [[ -f "$BIN/rm_wrapper_old.sh" ]]; then
-  sudo mv "$BIN/rm_wrapper_old.sh" "$BIN/rm"
+  _mutate_prefix "$BIN" mv "$BIN/rm_wrapper_old.sh" "$BIN/rm"
   echo "  restored previous $BIN/rm"
 fi
 
@@ -109,12 +118,12 @@ for c in "${CANDIDATES[@]}"; do
   if [[ -f "$c/rm_wrapper.sh" ]] && grep -q "ai-trash" "$c/rm_wrapper.sh" 2>/dev/null; then
     echo "  removing stale install from $c"
     for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
-      sudo /bin/rm -f "$c/$f"
+      _mutate_prefix "$c" /bin/rm -f "$c/$f"
     done
     for cmd in rm rmdir unlink git find rsync; do
       target=$(readlink "$c/$cmd" 2>/dev/null || true)
       if [[ "$target" == *_wrapper* ]]; then
-        sudo /bin/rm -f "$c/$cmd"
+        _mutate_prefix "$c" /bin/rm -f "$c/$cmd"
       fi
     done
   fi
@@ -123,9 +132,9 @@ done
 # ─── Done ──────────────────────────────────────────────────────────────
 
 if [[ "$PLATFORM" == "Darwin" ]]; then
-  TRASH_DIR="~/.Trash"
+  TRASH_DIR="$HOME/.Trash"
 else
-  TRASH_DIR="~/.local/share/Trash/ai-trash"
+  TRASH_DIR="$HOME/.local/share/Trash/ai-trash"
 fi
 
 echo ""
