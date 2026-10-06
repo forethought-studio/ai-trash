@@ -89,6 +89,23 @@ _install_path() {
   fi
 }
 
+_install_payload() {
+  local source="$1" destination="$2"
+  if [[ "$INSTALL_WITH_SUDO" == 1 ]]; then
+    sudo cp "$source" "$destination"
+    sudo chmod 755 "$destination"
+    return
+  fi
+
+  # Do not open the old inode for writing. A prefix can be writable while files left by
+  # an older sudo-based install are not; a sibling copy followed by rename replaces those
+  # files atomically using the directory permission the current user already owns.
+  local incoming="$destination.ai-trash-incoming.$$"
+  cp "$source" "$incoming"
+  chmod 755 "$incoming"
+  mv -f "$incoming" "$destination"
+}
+
 _remove_stale_path() {
   local prefix="$1"
   shift
@@ -111,18 +128,14 @@ if [[ -f "$BIN/rm" && ! -L "$BIN/rm" ]]; then
   echo "  backed up existing $BIN/rm → $BIN/rm_wrapper_old.sh"
 fi
 
-_install_path cp "$SCRIPT_DIR/ai-trash-lib.sh"   "$BIN/ai-trash-lib.sh"
-_install_path cp "$SCRIPT_DIR/rm_wrapper.sh"    "$BIN/rm_wrapper.sh"
-_install_path cp "$SCRIPT_DIR/git_wrapper.sh"   "$BIN/git_wrapper.sh"
-_install_path cp "$SCRIPT_DIR/find_wrapper.sh"  "$BIN/find_wrapper.sh"
-_install_path cp "$SCRIPT_DIR/rsync_wrapper.sh" "$BIN/rsync_wrapper.sh"
-_install_path cp "$SCRIPT_DIR/ai-trash-cleanup" "$BIN/ai-trash-cleanup"
-_install_path cp "$SCRIPT_DIR/ai-trash"         "$BIN/ai-trash"
-_install_path cp "$SCRIPT_DIR/scripts/check-path-shadows.sh" "$BIN/check-path-shadows.sh"
-
-_install_path chmod 755 "$BIN/ai-trash-lib.sh" "$BIN/rm_wrapper.sh" "$BIN/git_wrapper.sh" \
-  "$BIN/find_wrapper.sh" "$BIN/rsync_wrapper.sh" "$BIN/ai-trash-cleanup" "$BIN/ai-trash" \
-  "$BIN/check-path-shadows.sh"
+_install_payload "$SCRIPT_DIR/ai-trash-lib.sh"   "$BIN/ai-trash-lib.sh"
+_install_payload "$SCRIPT_DIR/rm_wrapper.sh"    "$BIN/rm_wrapper.sh"
+_install_payload "$SCRIPT_DIR/git_wrapper.sh"   "$BIN/git_wrapper.sh"
+_install_payload "$SCRIPT_DIR/find_wrapper.sh"  "$BIN/find_wrapper.sh"
+_install_payload "$SCRIPT_DIR/rsync_wrapper.sh" "$BIN/rsync_wrapper.sh"
+_install_payload "$SCRIPT_DIR/ai-trash-cleanup" "$BIN/ai-trash-cleanup"
+_install_payload "$SCRIPT_DIR/ai-trash"         "$BIN/ai-trash"
+_install_payload "$SCRIPT_DIR/scripts/check-path-shadows.sh" "$BIN/check-path-shadows.sh"
 
 # Create rm, rmdir, and unlink symlinks
 _install_path ln -sf "$BIN/rm_wrapper.sh" "$BIN/rm"

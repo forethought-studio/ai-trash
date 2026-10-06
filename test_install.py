@@ -65,6 +65,19 @@ class InstallerContractTest(unittest.TestCase):
             self.assertEqual(result.returncode, 91, result.stdout + result.stderr)
             self.assertTrue(fixture.sudo_marker.exists())
 
+    def test_writable_prefix_atomically_replaces_a_non_writable_payload(self) -> None:
+        with self.installation_fixture() as fixture:
+            existing = fixture.install_bin / "ai-trash-lib.sh"
+            existing.write_text("old payload\n")
+            existing.chmod(0o444)
+
+            result = fixture.run()
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(fixture.sudo_marker.exists(), result.stdout + result.stderr)
+            self.assertNotEqual(existing.read_text(), "old payload\n")
+            self.assertTrue(existing.stat().st_mode & stat.S_IWUSR)
+
     def test_writable_prefix_uninstalls_without_sudo(self) -> None:
         with self.installation_fixture() as fixture:
             installed = fixture.run()
