@@ -1,0 +1,26 @@
+FF
+======================================================================
+FAIL: test_filter_pattern_equal_to_separator_preserves_option_value (__main__.RsyncContractTest.test_filter_pattern_equal_to_separator_preserves_option_value) (option='--exclude', native=False)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 266, in test_filter_pattern_equal_to_separator_preserves_option_value
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 23 != 0 : rsync: [sender] link_stat "/private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-j3puka3d/--" failed: No such file or directory (2)
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1412) [sender=3.5.1]
+
+
+======================================================================
+FAIL: test_filter_pattern_equal_to_separator_preserves_option_value (__main__.RsyncContractTest.test_filter_pattern_equal_to_separator_preserves_option_value) (option='--include', native=False)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 266, in test_filter_pattern_equal_to_separator_preserves_option_value
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 23 != 0 : rsync: [sender] link_stat "/private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-j3puka3d/--" failed: No such file or directory (2)
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1412) [sender=3.5.1]
+
+
+----------------------------------------------------------------------
+Ran 1 test in 12.136s
+
+FAILED (failures=2)
+Filter option-value regression exit=1

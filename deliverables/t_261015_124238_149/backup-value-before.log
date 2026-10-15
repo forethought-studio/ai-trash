@@ -1,0 +1,54 @@
+FFFE
+======================================================================
+ERROR: test_user_backup_after_separator_option_value_passes_through (__main__.RsyncContractTest.test_user_backup_after_separator_option_value_passes_through)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 300, in test_user_backup_after_separator_option_value_passes_through
+    self.assertEqual((destination / "file--").read_bytes(), b"old")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/user/.pyenv/versions/3.11.9/lib/python3.11/pathlib.py", line 1050, in read_bytes
+    with self.open(mode='rb') as f:
+         ^^^^^^^^^^^^^^^^^^^^
+  File "/Users/user/.pyenv/versions/3.11.9/lib/python3.11/pathlib.py", line 1044, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-9ruuewyu/destination-user-backup-after-value/file--'
+
+======================================================================
+FAIL: test_option_values_do_not_count_as_backup_flags (__main__.RsyncContractTest.test_option_values_do_not_count_as_backup_flags) (options=('--include', '--backup'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 292, in test_option_values_do_not_count_as_backup_flags
+    self.assertEqual(self.restore_original(destination / "file", overwrite=True).read_bytes(), b"old")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 110, in restore_original
+    self.assertEqual(len(matches), 1, f"expected one trash item for {original}, found {matches}")
+AssertionError: 0 != 1 : expected one trash item for /private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-01wfi42_/destination-backup-value-0/file, found []
+
+======================================================================
+FAIL: test_option_values_do_not_count_as_backup_flags (__main__.RsyncContractTest.test_option_values_do_not_count_as_backup_flags) (options=('-aebash',))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 292, in test_option_values_do_not_count_as_backup_flags
+    self.assertEqual(self.restore_original(destination / "file", overwrite=True).read_bytes(), b"old")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 110, in restore_original
+    self.assertEqual(len(matches), 1, f"expected one trash item for {original}, found {matches}")
+AssertionError: 0 != 1 : expected one trash item for /private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-01wfi42_/destination-backup-value-1/file, found []
+
+======================================================================
+FAIL: test_option_values_do_not_count_as_backup_flags (__main__.RsyncContractTest.test_option_values_do_not_count_as_backup_flags) (options=('-ae', '--backup'))
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 292, in test_option_values_do_not_count_as_backup_flags
+    self.assertEqual(self.restore_original(destination / "file", overwrite=True).read_bytes(), b"old")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 110, in restore_original
+    self.assertEqual(len(matches), 1, f"expected one trash item for {original}, found {matches}")
+AssertionError: 0 != 1 : expected one trash item for /private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-01wfi42_/destination-backup-value-2/file, found []
+
+----------------------------------------------------------------------
+Ran 2 tests in 2.262s
+
+FAILED (failures=3, errors=1)
+Backup value regressions exit=1

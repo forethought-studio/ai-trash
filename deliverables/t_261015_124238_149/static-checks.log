@@ -1,0 +1,5 @@
+/bin/bash -n rsync_wrapper.sh: exit 0
+/bin/bash -n run-all-tests.sh: exit 0
+shellcheck --severity=error -x rsync_wrapper.sh run-all-tests.sh: exit 0
+GitHub Actions YAML: parsed
+git diff --check: exit 0

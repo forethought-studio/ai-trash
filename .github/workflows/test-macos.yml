@@ -12,6 +12,8 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test_rsync.py'
+      - 'run-all-tests.sh'
       - 'test-cleanup-agent.sh'
       - 'install.sh'
       - 'com.ai-trash.cleanup.plist'
@@ -28,6 +30,8 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test_rsync.py'
+      - 'run-all-tests.sh'
       - 'test-cleanup-agent.sh'
       - 'install.sh'
       - 'com.ai-trash.cleanup.plist'
@@ -39,6 +43,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install GNU rsync
+        run: brew install rsync
+      - name: Run rsync contract tests
+        run: python3 test_rsync.py
       - name: Run test suite
         run: bash test.sh
       - name: Run cleanup LaunchAgent tests
@@ -48,6 +56,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install GNU rsync
+        run: sudo apt-get update && sudo apt-get install -y rsync
+      - name: Run rsync contract tests
+        run: python3 test_rsync.py
       - name: Run test suite
         run: bash test.sh
       - name: Run cleanup LaunchAgent tests

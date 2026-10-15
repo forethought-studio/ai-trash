@@ -1,0 +1,78 @@
+Independent no-loosening audit: PASS
+
+Auditor route
+
+- Model: gpt-5.6-sol, medium reasoning effort.
+- Deployment ID: not exposed in the system context; none fabricated.
+- Independence: reviewed only; made no production/source/test edits and performed no install.
+
+Audited snapshot
+
+- Repository: /Users/user/dev/ai-trash
+- Incoming rsync_wrapper.sh SHA-256: 2afca3844c58abcedc5df29a61aa35badab5d88fa8f66a3b03013659b67cfa82
+- Incoming test_rsync.py SHA-256: cf80f7abeb2f9b560aed69813ba17227eaed10464464273a6c40170370660ba7
+- Incoming run-all-tests.sh SHA-256: 038b6ee8c3c4e7d240c6e19dd5d120320f9ee4e1f8b08a12875859d4aafa59b6
+- Incoming .github/workflows/test-macos.yml SHA-256: 380c58394084826611be9a040458d9c80ed23c5fed4008dee97fe08455254fd5
+- Live /usr/local/bin/rsync_wrapper.sh SHA-256: 9f87fb76d1df93d3b29ef5eeafb50bf6929b789a0a0945d62cdb5d8ada59f7a8, exactly repository HEAD before this fix.
+- Live and repository ai-trash-lib.sh SHA-256: e3c1779af9202bfc4e1381451953c4faeaae918a06946e27c5957003d2d3a8d1.
+- Live entrypoint: /usr/local/bin/rsync -> /usr/local/bin/rsync_wrapper.sh. Wrapper and library are root:wheel mode 755 in root:wheel mode 755 /usr/local/bin; neither file nor directory has uchg.
+- Excluded unrelated staged state: .backlog/needs-input/t_260830_221351_489.json -> .backlog/done/t_260830_221351_489.json.
+
+Changed-hunk classification
+
+Every final changed hunk is classified below. There are no REMOVES-WEAKENS hunks.
+
+- .github/workflows/test-macos.yml @ push path filters: ADDS. Changes to the rsync contract suite and aggregate runner now trigger CI.
+- .github/workflows/test-macos.yml @ pull_request path filters: ADDS. Same added CI coverage for pull requests.
+- .github/workflows/test-macos.yml @ macOS job: ADDS. Installs GNU rsync and runs the public contract suite.
+- .github/workflows/test-macos.yml @ Linux job: ADDS. Installs GNU rsync and runs the same public contract suite.
+- rsync_wrapper.sh @ _rsync_option_takes_value removal of -e: CORRECTS. Short options are now parsed by the cluster-aware parser, avoiding two inconsistent parsers.
+- rsync_wrapper.sh @ complete GNU 3.5.1 long value-option table: CORRECTS. A value equal to -- remains an option value for exclude/include and the other documented value-taking options.
+- rsync_wrapper.sh @ replacement of _rsync_operands and _rsync_has_delete_flag with _rsync_parse_short_options: CORRECTS. It stops a short cluster at e/f/B/@/T/M, so text such as the b in -aebash or a following --backup value is not mistaken for user backup behavior.
+- rsync_wrapper.sh @ replacement of _rsync_has_user_backup_behavior initialization with _rsync_parse_args state: CORRECTS. One state machine now owns original argv, operands, delimiter boundary, delete intent, and user backup intent.
+- rsync_wrapper.sh @ parse state transitions and facts: CORRECTS. Values are skipped exactly once, operands after the true delimiter stay operands byte-for-byte, --del joins the destructive aliases, and backup flags after an option value retain user precedence.
+- rsync_wrapper.sh @ parser index increment/removal of old boolean return: CORRECTS. It records the true injection boundary instead of returning from a partial scan.
+- rsync_wrapper.sh @ realpath/dirname/basename -- operands: CORRECTS. Relative dash-leading destinations retain the correct recovery metadata path.
+- rsync_wrapper.sh @ single parse call and user-backup guard: CORRECTS. Explicit user backup behavior still passes through unchanged, including when preceded by an option value equal to --.
+- rsync_wrapper.sh @ parsed delete guard: CORRECTS. Protection selection uses the same parse as injection and operand discovery.
+- rsync_wrapper.sh @ removal of newline-delimited operand subprocess: CORRECTS. Operands stay in a Bash array rather than being lossy line output.
+- rsync_wrapper.sh @ backup option insertion before the true -- boundary: CORRECTS. All caller argv entries remain unchanged and in order; wrapper --backup, --backup-dir and --suffix remain the last parsed backup settings. With no delimiter, insertion remains at argv end, matching the old successful behavior.
+- run-all-tests.sh @ python3 test_rsync.py: ADDS. The aggregate runner now includes the public rsync preservation contract.
+- test_rsync.py @ new 305-line file: ADDS. It adds 14 public-entrypoint methods covering separator and no-separator calls, overwrite and delete restoration, arbitrary shell metacharacters and relative dash-leading operands, value-equal-to--- parsing, long and clustered short option values, user backup/suffix precedence, dry-run behavior, invalid/missing inputs, all-local protection, exit 23 propagation, and external entrypoint selection.
+
+Deleted test assertions
+
+- None. test_rsync.py is new, and no existing test assertion was deleted or weakened.
+
+Behavior and recovery assessment
+
+- Argv preservation: PASS. RSYNC_ARGS=("$@") and array slices preserve original entries. The boundary is the first -- in option state, not a -- consumed as a long or short option value. Arguments after the boundary are never reparsed as options.
+- Backup precedence: PASS. An explicit --backup, --no-backup, --backup-dir or short -b in option state retains native/user behavior through pass-through. Wrapper protection places its backup-dir and unique suffix after caller suffix settings but before the real delimiter, so imported paths strip the actual staging suffix.
+- No--- behavior: PASS. BACKUP_INDEX defaults to argc, preserving the previously successful append-at-end order.
+- Filenames: PASS for the reviewed contract. Arrays preserve whitespace and metacharacters; the true separator preserves dash-leading relative operands; path utilities use --. The shell-metacharacter sentinel and dash-leading restore both passed.
+- Recovery: PASS. Both overwritten and deleted destination bytes are imported with the requested absolute original path and restored through the public ai-trash command. User-owned backup mode remains outside ai-trash as intended.
+- Exit status: PASS. The wrapper returns rsync's nonzero status after importing any staged recovery data; on rsync success it returns import status. Native/wrapper missing-source status and stderr equality remain covered at exit 23.
+- Entry point and isolation: PASS. Tests invoke a temporary PATH entrypoint symlink, resolve a compiled GNU rsync behind it, use per-test temporary cwd plus fake HOME/XDG roots, force the AI call path, and disable builtin/user bypass patterns. AI_TRASH_RSYNC_ENTRYPOINT supports the installed /usr/local/bin/rsync entrypoint. No real user trash or destination is used.
+
+Verification evidence
+
+- Author evidence independently inspected: live-before.log and regression-confirmed.log reproduce the installed/HEAD exit 23 argument corruption; filter-value-before.log, backup-value-before.log and the first rsync-parser-after.log expose the initially incomplete parser and dash-leading recovery defects rather than hiding them.
+- Final focused suite: deliverables/t_261015_124238_149/rsync-final.log, SHA-256 93698e0468546e005ba82129a41126873dcac48e6a3eeb4cce74331124a504a6, 14 methods passed, exit 0.
+- Exact repaired dash case: relative-dash-after.log, SHA-256 52920682ee9509c963d695e32fc1d02ed8a6556a2d8d8ecf0f0cd4cf281174c7, passed, exit 0.
+- Static checks: static-checks.log, SHA-256 74137d539c6a35d2db4b4dc40cc24f3aa1259d7db976f942a5286e2cbe23955a, records Bash 3.2 syntax, ShellCheck error severity, YAML parse, and git diff --check all at exit 0.
+- Independent spot checks from the required temporary root: the separator preservation/restore method, exclude/include value-equal-to--- method, short/long backup-value method, dash-leading operand method, and user-backup-after-value method all passed (5 methods total). Native macOS realpath, dirname and basename were also observed to accept -- and preserve dash-leading paths.
+
+No-loosening decision
+
+PASS. The change allows valid rsync commands that the old wrapper accidentally corrupted, but this is not removal of an accepted refusal boundary: the wrapper's contract is to run those commands while preserving recoverable destination state. The corrected path injects backup protection before the true delimiter, imports recovery data, retains explicit user backup semantics, and preserves native failure status. No changed hunk allows an in-scope destructive rsync operation to bypass either wrapper backup capture or explicit user backup behavior.
+
+Actual blockers
+
+- None in the audited snapshot. Installation was deliberately not attempted by this audit agent.
+
+Follow-up ledger
+
+- Resolved here: initial exclude/include option-value parsing, backup-flag-in-value parsing, and relative dash-leading recovery defects were caught by review, fixed by the author, and reverified before this PASS.
+- Queued: None.
+- Findings: None.
+- Owner question: None.

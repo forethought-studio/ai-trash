@@ -1,0 +1,23 @@
+rsync: [sender] link_stat "/Users/user/dev/ai-trash/--backup" failed: No such file or directory (2)
+rsync: [sender] change_dir "/Users/user/dev/ai-trash/--backup-dir=/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T//ai-trash-rsync-observe.cRvtni/cache/ai-trash/rsync-staging" failed: No such file or directory (2)
+IO error encountered -- skipping file deletion
+
+Number of files: 6 (reg: 3, dir: 3)
+Number of created files: 4 (reg: 2, dir: 2)
+Number of deleted files: 0
+Number of regular files transferred: 2
+Total file size: 49 bytes
+Total transferred file size: 45 bytes
+Literal data: 45 bytes
+Number of 4 KiB logical blocks touched: 2
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 318
+Total bytes received: 123
+
+sent 318 bytes  received 123 bytes  882.00 bytes/sec
+total size is 49  speedup is 0.11
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1412) [sender=3.5.1]
+Installed wrapper exit=23

@@ -1,0 +1,20 @@
+test_all_local_protection_with_separator_preserves_overwrite_without_delete (__main__.RsyncContractTest.test_all_local_protection_with_separator_preserves_overwrite_without_delete) ... ok
+test_delete_with_separator_preserves_and_restores_overwrite_and_delete (__main__.RsyncContractTest.test_delete_with_separator_preserves_and_restores_overwrite_and_delete) ... ok
+test_delete_without_separator_preserves_and_restores_backups (__main__.RsyncContractTest.test_delete_without_separator_preserves_and_restores_backups) ... ok
+test_dry_run_with_and_without_separator_does_not_change_destination_or_trash (__main__.RsyncContractTest.test_dry_run_with_and_without_separator_does_not_change_destination_or_trash) ... ok
+test_filter_pattern_equal_to_separator_preserves_option_value (__main__.RsyncContractTest.test_filter_pattern_equal_to_separator_preserves_option_value) ... ok
+test_missing_operands_and_unknown_option_match_native_without_mutation (__main__.RsyncContractTest.test_missing_operands_and_unknown_option_match_native_without_mutation) ... ok
+test_missing_source_matches_native_failure_and_does_not_delete (__main__.RsyncContractTest.test_missing_source_matches_native_failure_and_does_not_delete) ... ok
+test_no_backup_and_no_backup_dir_option_routes_overwrite_without_trash (__main__.RsyncContractTest.test_no_backup_and_no_backup_dir_option_routes_overwrite_without_trash) ... ok
+test_option_values_do_not_count_as_backup_flags (__main__.RsyncContractTest.test_option_values_do_not_count_as_backup_flags) ... ok
+test_relative_dash_operands_after_separator_remain_operands (__main__.RsyncContractTest.test_relative_dash_operands_after_separator_remain_operands) ... ok
+test_separator_keeps_shell_metacharacters_literal_and_leaves_sentinels (__main__.RsyncContractTest.test_separator_keeps_shell_metacharacters_literal_and_leaves_sentinels) ... ok
+test_suffix_options_before_separator_keep_imported_restore_paths (__main__.RsyncContractTest.test_suffix_options_before_separator_keep_imported_restore_paths) ... ok
+test_user_backup_after_separator_option_value_passes_through (__main__.RsyncContractTest.test_user_backup_after_separator_option_value_passes_through) ... ok
+test_user_backup_options_and_suffix_route_backups_to_user_directory (__main__.RsyncContractTest.test_user_backup_options_and_suffix_route_backups_to_user_directory) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 34.070s
+
+OK
+Final focused rsync suite exit=0

@@ -1,0 +1,102 @@
+Sibling sweep: rg -n -e '"\$@"' -e '@args' rm_wrapper.sh find_wrapper.sh git_wrapper.sh rsync_wrapper.sh ai-trash-lib.sh windows/rm_wrapper.ps1 windows/ai-trash.ps1
+find_wrapper.sh:45:    [[ -x "$_f" && ! -L "$_f" ]] && exec "$_f" "$@"
+find_wrapper.sh:51:  exec find "$@"
+find_wrapper.sh:64:_ait_recursion_guard aitrash-find find "$@"
+find_wrapper.sh:74:  exec "$REAL_FIND" "$@"
+find_wrapper.sh:79:  exec "$REAL_FIND" "$@"
+find_wrapper.sh:84:  exec "$REAL_FIND" "$@"
+find_wrapper.sh:89:  exec "$REAL_FIND" "$@"
+find_wrapper.sh:94:for arg in "$@"; do
+find_wrapper.sh:100:  exec "$REAL_FIND" "$@"
+find_wrapper.sh:109:for arg in "$@"; do
+rm_wrapper.sh:40:    rmdir*) exec /bin/rmdir "$@" ;;
+rm_wrapper.sh:41:    unlink) exec /bin/unlink "$@" ;;
+rm_wrapper.sh:42:    *)      exec /bin/rm "$@" ;;
+rm_wrapper.sh:66:            rmdir*) exec /bin/rmdir "$@" ;;
+rm_wrapper.sh:67:            unlink) exec /bin/unlink "$@" ;;
+rm_wrapper.sh:68:            *) exec /bin/rm "$@" ;;
+rm_wrapper.sh:91:  rmdir*) _ait_recursion_guard aitrash-rm rmdir "$@" ;;
+rm_wrapper.sh:92:  unlink) _ait_recursion_guard aitrash-rm unlink "$@" ;;
+rm_wrapper.sh:93:  *)      _ait_recursion_guard aitrash-rm rm "$@" ;;
+rm_wrapper.sh:113:    exec /bin/unlink "$@"
+rm_wrapper.sh:115:    exec /bin/"$REAL_CMD" "$@"
+rm_wrapper.sh:122:    exec /bin/unlink "$@"
+rm_wrapper.sh:124:    exec /bin/"$REAL_CMD" "$@"
+rm_wrapper.sh:138:      exec /bin/unlink "$@"
+rm_wrapper.sh:140:      exec /bin/"$REAL_CMD" "$@"
+rm_wrapper.sh:164:    exec /bin/unlink "$@"  # let real unlink handle the error
+rm_wrapper.sh:188:for arg in "$@"; do
+rm_wrapper.sh:190:    exec /bin/"$REAL_CMD" "$@"
+rm_wrapper.sh:195:for path in "$@"; do
+rm_wrapper.sh:208:  for arg in "$@"; do
+rm_wrapper.sh:216:        exec /bin/rm "$@"
+rm_wrapper.sh:223:  for arg in "$@"; do
+rm_wrapper.sh:231:        exec /bin/rmdir "$@"
+rm_wrapper.sh:245:  for arg in "$@"; do
+rm_wrapper.sh:332:for arg in "$@"; do
+rsync_wrapper.sh:45:    [[ -x "$_r" && ! -L "$_r" ]] && exec "$_r" "$@"
+rsync_wrapper.sh:51:  exec rsync "$@"
+rsync_wrapper.sh:64:_ait_recursion_guard aitrash-rsync rsync "$@"
+rsync_wrapper.sh:105:  RSYNC_ARGS=("$@")
+rsync_wrapper.sh:111:  for arg in "$@"; do
+rsync_wrapper.sh:161:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:165:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:169:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:173:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:177:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:180:_rsync_parse_args "$@"
+rsync_wrapper.sh:183:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:187:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:191:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:196:  exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:199:DEST_ABS=$(_rsync_abs_path "$DEST_ARG") || exec "$REAL_RSYNC" "$@"
+rsync_wrapper.sh:210:mkdir -p "$STAGING_DIR" 2>/dev/null || exec "$REAL_RSYNC" "$@"
+git_wrapper.sh:58:    [[ -x "$_g" && ! -L "$_g" ]] && exec "$_g" "$@"
+git_wrapper.sh:65:  exec git "$@"
+git_wrapper.sh:77:_ait_recursion_guard aitrash git "$@"
+git_wrapper.sh:87:  exec "$REAL_GIT" "$@"
+git_wrapper.sh:92:  exec "$REAL_GIT" "$@"
+git_wrapper.sh:97:  exec "$REAL_GIT" "$@"
+git_wrapper.sh:107:  for arg in "$@"; do
+git_wrapper.sh:127:  for arg in "$@"; do
+git_wrapper.sh:150:  for arg in "$@"; do
+git_wrapper.sh:169:SUBCMD=$(_get_git_subcommand "$@")
+git_wrapper.sh:181:  *) exec "$REAL_GIT" "$@" ;;
+git_wrapper.sh:188:  exec "$REAL_GIT" "$@"
+git_wrapper.sh:195:done < <(_get_subcommand_args "$@")
+git_wrapper.sh:201:done < <(_get_global_args "$@")
+git_wrapper.sh:206:  exec "$REAL_GIT" "$@"
+git_wrapper.sh:251:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:278:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:298:      exec "$REAL_GIT" "$@"
+git_wrapper.sh:306:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:340:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:380:        exec "$REAL_GIT" "$@"
+git_wrapper.sh:384:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:425:    exec "$REAL_GIT" "$@"
+git_wrapper.sh:464:    exec "$REAL_GIT" "$@"
+ai-trash-lib.sh:107:  for item in "$@"; do
+ai-trash-lib.sh:120:  for item in "$@"; do
+ai-trash-lib.sh:497:  real=$(_ait_resolve_real "$name") && exec "$real" "$@"
+ai-trash-lib.sh:498:  exec "/usr/bin/$name" "$@"
+ai-trash-lib.sh:516:    *":$tag:"*) _ait_break_to_real "$name" "$@" ;;
+ai-trash-lib.sh:518:  (( AI_GIT_WRAPPER_DEPTH > 8 )) && _ait_break_to_real "$name" "$@"
+ai-trash-lib.sh:942:  for f in "$@"; do
+ai-trash-lib.sh:1050:    for f in "$@"; do
+ai-trash-lib.sh:1177:  for f in "$@"; do
+ai-trash-lib.sh:1217:  for f in "$@"; do
+
+Positive control: pre-fix rsync forwarding includes the reported trailing options.
+222:"$REAL_RSYNC" "$@" --backup --backup-dir="$STAGING_DIR" --suffix="$SUFFIX"
+
+Current boundary parser and insertion points:
+89:_rsync_parse_short_options() {
+104:_rsync_parse_args() {
+105:  RSYNC_ARGS=("$@")
+107:  BACKUP_INDEX=$#
+117:          --) BACKUP_INDEX=$index; state=operands ;;
+121:          -*) _rsync_parse_short_options "$arg" && state=value ;;
+180:_rsync_parse_args "$@"
+215:"$REAL_RSYNC" "${RSYNC_ARGS[@]:0:$BACKUP_INDEX}" \
+216:  --backup --backup-dir="$STAGING_DIR" --suffix="$SUFFIX" \
+217:  "${RSYNC_ARGS[@]:$BACKUP_INDEX}"

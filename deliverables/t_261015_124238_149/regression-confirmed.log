@@ -1,0 +1,36 @@
+F
+======================================================================
+FAIL: test_delete_with_separator_preserves_and_restores_overwrite_and_delete (__main__.RsyncContractTest.test_delete_with_separator_preserves_and_restores_overwrite_and_delete)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/user/dev/ai-trash/test_rsync.py", line 128, in test_delete_with_separator_preserves_and_restores_overwrite_and_delete
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 23 != 0 : IO error encountered -- skipping file deletion
+
+Number of files: 6 (reg: 3, dir: 3)
+Number of created files: 4 (reg: 2, dir: 2)
+Number of deleted files: 0
+Number of regular files transferred: 2
+Total file size: 68 bytes
+Total transferred file size: 65 bytes
+Literal data: 65 bytes
+Number of 4 KiB logical blocks touched: 2
+Matched data: 0 bytes
+File list size: 0
+File list generation time: 0.001 seconds
+File list transfer time: 0.000 seconds
+Total bytes sent: 346
+Total bytes received: 123
+
+sent 346 bytes  received 123 bytes  938.00 bytes/sec
+total size is 68  speedup is 0.14
+rsync: [sender] link_stat "/private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-trqa8xir/--backup" failed: No such file or directory (2)
+rsync: [sender] change_dir "/private/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-trqa8xir/--backup-dir=/var/folders/xv/rnn8dkfs3wv4vdb_djqq_54c0000gn/T/ai-trash-rsync-test-trqa8xir/cache/ai-trash/rsync-staging" failed: No such file or directory (2)
+rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1412) [sender=3.5.1]
+
+
+----------------------------------------------------------------------
+Ran 1 test in 1.063s
+
+FAILED (failures=1)
+Regression command exit=1

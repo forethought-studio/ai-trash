@@ -67,71 +67,64 @@ REAL_CMD="rsync"
 
 _rsync_option_takes_value() {
   case "$1" in
-    -e|--rsh|--rsync-path|--backup-dir|--suffix|--temp-dir|--partial-dir| \
+    --rsh|--rsync-path|--backup-dir|--suffix|--temp-dir|--partial-dir| \
     --compare-dest|--copy-dest|--link-dest|--files-from|--exclude-from| \
     --include-from|--filter|--out-format|--log-file|--log-file-format| \
     --password-file|--chmod|--chown|--usermap|--groupmap|--bwlimit| \
-    --max-size|--min-size|--contimeout|--timeout|--info|--debug)
+    --max-size|--min-size|--contimeout|--timeout|--info|--debug| \
+    --stderr|--confine-root|--checksum-choice|--cc|--block-size| \
+    --max-delete|--max-alloc|--modify-window|--compress-choice|--zc| \
+    --compress-level|--zl|--compress-threads|--zt|--skip-compress| \
+    --exclude|--include|--copy-as|--address|--port|--sockopts|--outbuf| \
+    --remote-option|--early-input|--stop-after|--stop-at|--write-batch| \
+    --only-write-batch|--read-batch|--protocol|--iconv|--checksum-seed)
       return 0 ;;
   esac
   return 1
 }
 
-_rsync_operands() {
-  local after_dd=false skip_next=false arg
-  for arg in "$@"; do
-    if [[ "$skip_next" == true ]]; then
-      skip_next=false
-      continue
-    fi
-    if [[ "$after_dd" == true ]]; then
-      printf '%s\n' "$arg"
-      continue
-    fi
-    case "$arg" in
-      --)
-        after_dd=true ;;
-      --*=*)
-        ;;
-      --*)
-        _rsync_option_takes_value "$arg" && skip_next=true ;;
-      -e)
-        skip_next=true ;;
-      -*)
-        ;;
-      *)
-        printf '%s\n' "$arg" ;;
-    esac
-  done
-}
-
-_rsync_has_delete_flag() {
-  local arg
-  for arg in "$@"; do
-    case "$arg" in
-      --delete|--delete-*)
-        return 0 ;;
+# Read short-option clusters only up to a value-taking option: in -aebash,
+# everything after e is its shell command, not additional options like -b.
+# Sets RSYNC_HAS_USER_BACKUP and returns success if the next argv is a value.
+_rsync_parse_short_options() {
+  local remaining="${1#-}" option
+  while [[ -n "$remaining" ]]; do
+    option="${remaining:0:1}"
+    remaining="${remaining:1}"
+    case "$option" in
+      b) RSYNC_HAS_USER_BACKUP=true ;;
+      e|f|B|@|T|M) [[ -z "$remaining" ]]; return ;;
     esac
   done
   return 1
 }
 
-_rsync_has_user_backup_behavior() {
-  local arg skip_next=false
+# Parse once so protection guards, operand discovery and option insertion agree
+# on values and the end-of-options boundary. Arrays preserve original argv bytes.
+_rsync_parse_args() {
+  RSYNC_ARGS=("$@")
+  OPERANDS=()
+  BACKUP_INDEX=$#
+  RSYNC_HAS_DELETE=false
+  RSYNC_HAS_USER_BACKUP=false
+  local state=options arg index=0
   for arg in "$@"; do
-    if [[ "$skip_next" == true ]]; then
-      skip_next=false
-      continue
-    fi
-    case "$arg" in
-      --backup|--no-backup|--backup-dir|--backup-dir=*|-b|-[!-]*b*)
-        return 0 ;;
-      --)
-        return 1 ;;
+    case "$state" in
+      value) state=options ;;
+      operands) OPERANDS+=("$arg") ;;
+      options)
+        case "$arg" in
+          --) BACKUP_INDEX=$index; state=operands ;;
+          --backup|--no-backup|--backup-dir|--backup-dir=*) RSYNC_HAS_USER_BACKUP=true ;;
+          --delete|--delete-*|--del) RSYNC_HAS_DELETE=true ;;
+          --*) ;;
+          -*) _rsync_parse_short_options "$arg" && state=value ;;
+          *) OPERANDS+=("$arg") ;;
+        esac
+        _rsync_option_takes_value "$arg" && state=value ;;
     esac
-    [[ "$arg" == "--backup-dir" ]] && skip_next=true
+    index=$(( index + 1 ))
   done
-  return 1
 }
 
 _rsync_is_remote_path() {
@@ -143,11 +136,11 @@ _rsync_is_remote_path() {
 
 _rsync_abs_path() {
   local path="$1" dir base abs_dir
-  if realpath "$path" 2>/dev/null; then
+  if realpath -- "$path" 2>/dev/null; then
     return 0
   fi
-  dir=$(dirname "$path")
-  base=$(basename "$path")
+  dir=$(dirname -- "$path")
+  base=$(basename -- "$path")
   abs_dir=$(cd "$dir" 2>/dev/null && pwd) || return 1
   printf '%s/%s\n' "$abs_dir" "$base"
 }
@@ -184,18 +177,15 @@ if ! _is_ai_process; then
   exec "$REAL_RSYNC" "$@"
 fi
 
-if _rsync_has_user_backup_behavior "$@"; then
+_rsync_parse_args "$@"
+
+if [[ "$RSYNC_HAS_USER_BACKUP" == true ]]; then
   exec "$REAL_RSYNC" "$@"
 fi
 
-if [[ "${RSYNC_PROTECT_ALL_LOCAL:-false}" != true ]] && ! _rsync_has_delete_flag "$@"; then
+if [[ "${RSYNC_PROTECT_ALL_LOCAL:-false}" != true && "$RSYNC_HAS_DELETE" != true ]]; then
   exec "$REAL_RSYNC" "$@"
 fi
-
-OPERANDS=()
-while IFS= read -r line; do
-  [[ -n "$line" ]] && OPERANDS+=("$line")
-done < <(_rsync_operands "$@")
 
 if [[ ${#OPERANDS[@]} -lt 2 ]]; then
   exec "$REAL_RSYNC" "$@"
@@ -219,7 +209,12 @@ SUFFIX=".ai-trash-rsync-backup-$RUN_ID"
 
 mkdir -p "$STAGING_DIR" 2>/dev/null || exec "$REAL_RSYNC" "$@"
 
-"$REAL_RSYNC" "$@" --backup --backup-dir="$STAGING_DIR" --suffix="$SUFFIX"
+# Inject protection while rsync is still parsing options. Keep it after the
+# caller's options so our staging suffix retains precedence, and leave every
+# original argument intact, including a literal -- used as an option value.
+"$REAL_RSYNC" "${RSYNC_ARGS[@]:0:$BACKUP_INDEX}" \
+  --backup --backup-dir="$STAGING_DIR" --suffix="$SUFFIX" \
+  "${RSYNC_ARGS[@]:$BACKUP_INDEX}"
 rsync_status=$?
 
 import_rsync_backup_dir_to_ai_trash "$STAGING_DIR" "$DEST_ABS" "$DEST_IS_DIR" "$SUFFIX"
