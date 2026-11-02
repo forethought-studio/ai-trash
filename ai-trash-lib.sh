@@ -1304,10 +1304,20 @@ import_rsync_backup_dir_to_ai_trash() {
 save_to_ai_trash() {
   local name="$1" content="$2" orig_label="$3"
   local trash_dir dest
+  # The name is a display hint, never a path. Keep arbitrary ref names inside
+  # one bounded basename; their original identity remains in the content and
+  # metadata. Collisions still use get_unique_trash_path's existing suffixes.
+  name=${name//[^a-zA-Z0-9._-]/_}
+  name=${name:0:180}
+  if [[ -z "$name" || "$name" == . || "$name" == .. ]]; then
+    printf 'ai-trash: invalid recovery filename: %s\n' "$1" >&2
+    return 1
+  fi
   trash_dir="$BOOT_TRASH_DIR"
-  mkdir -p "$trash_dir" 2>/dev/null || return 1
-  dest=$(get_unique_trash_path "$trash_dir" "$name")
-  printf '%s\n' "$content" > "$dest" || return 1
+  mkdir -p "$trash_dir" || return 1
+  dest=$(get_unique_trash_path "$trash_dir" "$name") || return 1
+  # Fail closed on a concurrent name collision as well as a failed write.
+  (set -o noclobber; printf '%s\n' "$content" > "$dest") || return 1
 
   local deleted_at deleted_by deleted_proc proc_chain sz
   deleted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)

@@ -206,6 +206,18 @@ TOPLEVEL=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" rev-parse --show-toplevel 2>/dev/null
   exec "$REAL_GIT" "$@"
 }
 
+# Text recovery is a prerequisite, not a best-effort side effect. Keep this
+# policy at the command boundary so every destructive record caller aborts.
+_save_git_recovery() {
+  local status=0
+  save_to_ai_trash "$@" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf 'ai-trash: refusing git %s: recovery could not be saved (%s, exit %s)\n' \
+      "$SUBCMD" "$3" "$status" >&2
+    exit "$status"
+  fi
+}
+
 # ─── Helper: snapshot a list of repo-relative files ────────────────────
 _snapshot_files() {
   local -a files=()
@@ -325,7 +337,7 @@ case "$SUBCMD" in
       if [[ -n "$stash_sha" ]]; then
         patch=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" diff "$stash_sha" HEAD 2>/dev/null) || true
         if [[ -n "$patch" ]]; then
-          save_to_ai_trash \
+          _save_git_recovery \
             "git-reset-${reset_mode}-$(date +%Y%m%d-%H%M%S).patch" \
             "$patch" \
             "(git reset --${reset_mode}) uncommitted changes in $TOPLEVEL"
@@ -350,7 +362,7 @@ case "$SUBCMD" in
         stash_ref="${SUB_ARGS[1]:-stash@{0}}"
         patch=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" stash show -p "$stash_ref" 2>/dev/null) || true
         if [[ -n "$patch" ]]; then
-          save_to_ai_trash \
+          _save_git_recovery \
             "git-stash-drop-$(date +%Y%m%d-%H%M%S).patch" \
             "$patch" \
             "(git stash drop $stash_ref) in $TOPLEVEL"
@@ -368,7 +380,7 @@ case "$SUBCMD" in
             all_patches+="$header"$'\n'"$patch"$'\n\n'
           done <<< "$stash_list"
           if [[ -n "$all_patches" ]]; then
-            save_to_ai_trash \
+            _save_git_recovery \
               "git-stash-clear-$(date +%Y%m%d-%H%M%S).patch" \
               "$all_patches" \
               "(git stash clear) all stashes in $TOPLEVEL"
@@ -386,41 +398,57 @@ case "$SUBCMD" in
 
   # ── git branch ─────────────────────────────────────────────────────
   branch)
-    # Only intercept -D (force delete), not -d (safe delete)
-    has_force_delete=false
-    branch_name=""
+    # -D and -d --force are the same destructive operation. Gather operands
+    # independently of flag position, and honor -- before interpreting flags.
+    branch_flags=""
+    branch_namespace=refs/heads
+    branch_options=true
+    branch_names=()
     for arg in "${SUB_ARGS[@]}"; do
+      if [[ "$branch_options" == false ]]; then
+        branch_names+=("$arg")
+        continue
+      fi
       case "$arg" in
-        -D|--delete-force) has_force_delete=true ;;
-        # Also catch combined flags like -fD or -Df
-        -*D*) [[ "$arg" =~ D ]] && has_force_delete=true ;;
+        --) branch_options=false ;;
+        --delete) branch_flags+=d ;;
+        --force) branch_flags+=f ;;
+        --remotes) branch_namespace=refs/remotes ;;
+        --*) ;;
+        -*)
+          branch_flags+="${arg#-}"
+          [[ "$arg" != *r* ]] || branch_namespace=refs/remotes
+          ;;
+        *) branch_names+=("$arg") ;;
       esac
     done
 
-    if [[ "$has_force_delete" == true ]]; then
-      # Find branch names (non-flag args after -D)
-      local_after_d=false
-      for arg in "${SUB_ARGS[@]}"; do
-        case "$arg" in
-          -D|--delete-force) local_after_d=true; continue ;;
-          -*D*) local_after_d=true; continue ;;
-          -*) continue ;;
-        esac
-        if [[ "$local_after_d" == true ]]; then
-          branch_name="$arg"
-          tip_sha=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" rev-parse "$branch_name" 2>/dev/null) || true
-          if [[ -n "$tip_sha" ]]; then
-            save_to_ai_trash \
-              "git-branch-D-${branch_name}-$(date +%Y%m%d-%H%M%S).txt" \
-              "Branch: $branch_name
+    case "$branch_flags" in
+      *D*|*d*f*|*f*d*)
+        for branch_name in "${branch_names[@]}"; do
+          branch_ref="$branch_namespace/$branch_name"
+          # Resolve the exact branch ref. A short name can resolve a tag with
+          # a different tip, which would make the saved recovery record wrong.
+          tip_sha=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" show-ref --verify --hash "$branch_ref") || {
+            printf 'ai-trash: refusing git branch: cannot read recovery ref %s\n' "$branch_ref" >&2
+            exit 1
+          }
+          if [[ "$branch_namespace" == refs/heads ]]; then
+            printf -v recovery_command 'git branch -- %q %q' "$branch_name" "$tip_sha"
+          else
+            printf -v recovery_command 'git update-ref %q %q' "$branch_ref" "$tip_sha"
+          fi
+          _save_git_recovery \
+            "git-branch-D-${branch_name}-$(date +%Y%m%d-%H%M%S).txt" \
+            "Branch: $branch_name
+Ref: $branch_ref
 SHA: $tip_sha
 Repo: $TOPLEVEL
-Recovery: git branch $branch_name $tip_sha" \
-              "(git branch -D $branch_name) in $TOPLEVEL"
-          fi
-        fi
-      done
-    fi
+Recovery: $recovery_command" \
+            "(git branch -D $branch_name) in $TOPLEVEL"
+        done
+        ;;
+    esac
 
     exec "$REAL_GIT" "$@"
     ;;
@@ -451,7 +479,7 @@ Recovery: git branch $branch_name $tip_sha" \
       # Capture current remote refs
       remote_refs=$("$REAL_GIT" "${GLOBAL_ARGS[@]}" ls-remote "$remote" 2>/dev/null) || true
       if [[ -n "$remote_refs" ]]; then
-        save_to_ai_trash \
+        _save_git_recovery \
           "git-push-force-$(date +%Y%m%d-%H%M%S).txt" \
           "Remote: $remote
 Repo: $TOPLEVEL

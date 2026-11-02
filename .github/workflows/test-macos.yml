@@ -12,6 +12,7 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test-git-recovery.sh'
       - 'test_rsync.py'
       - 'run-all-tests.sh'
       - 'test-cleanup-agent.sh'
@@ -30,6 +31,7 @@ on:
       - 'ai-trash-cleanup'
       - 'config.default.sh'
       - 'test.sh'
+      - 'test-git-recovery.sh'
       - 'test_rsync.py'
       - 'run-all-tests.sh'
       - 'test-cleanup-agent.sh'
@@ -49,6 +51,8 @@ jobs:
         run: python3 test_rsync.py
       - name: Run test suite
         run: bash test.sh
+      - name: Run Git recovery contract tests
+        run: bash test-git-recovery.sh
       - name: Run cleanup LaunchAgent tests
         run: bash test-cleanup-agent.sh
 
@@ -62,5 +66,7 @@ jobs:
         run: python3 test_rsync.py
       - name: Run test suite
         run: bash test.sh
+      - name: Run Git recovery contract tests
+        run: bash test-git-recovery.sh
       - name: Run cleanup LaunchAgent tests
         run: bash test-cleanup-agent.sh
