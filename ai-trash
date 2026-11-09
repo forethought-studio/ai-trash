@@ -54,7 +54,7 @@ _fmt_size() {
 _xattr() {
   local name="$1" file="$2"
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -s -p "$name" "$file" 2>/dev/null || true
+    "$AI_TRASH_XATTR" -s -p "$name" "$file" 2>/dev/null || true
   else
     local key="${name#com.ai-trash.}"
     local meta="$(dirname "$file")/.$(basename "$file").ai-trash"
@@ -71,7 +71,7 @@ _each_ai_trash_item() {
   if [[ "$PLATFORM" == "Darwin" ]]; then
     # macOS: scan ~/.Trash/ and yield only items tagged with our xattr
     while IFS= read -r -d '' item; do
-      xattr -s -p com.ai-trash.original-path "$item" >/dev/null 2>&1 \
+      "$AI_TRASH_XATTR" -s -p com.ai-trash.original-path "$item" >/dev/null 2>&1 \
         && printf '%s\0' "$item"
     done < <(find "$TRASH_DIR" -maxdepth 1 -mindepth 1 \
                ${mtime_arg:+-mtime +"$mtime_arg"} -print0 2>/dev/null)
@@ -158,7 +158,7 @@ cmd_restore() {
   if [[ -e "$TRASH_DIR/$target" || -L "$TRASH_DIR/$target" ]]; then
     if [[ "$PLATFORM" == "Darwin" ]]; then
       # ~/.Trash/ holds mixed items; verify it's ours before claiming it
-      xattr -s -p com.ai-trash.original-path "$TRASH_DIR/$target" >/dev/null 2>&1 \
+      "$AI_TRASH_XATTR" -s -p com.ai-trash.original-path "$TRASH_DIR/$target" >/dev/null 2>&1 \
         && item="$TRASH_DIR/$target"
     else
       item="$TRASH_DIR/$target"
@@ -609,6 +609,14 @@ cmd_detection() {
 }
 
 # ─── dispatch ──────────────────────────────────────────────────────────
+
+# Every command that scans the trash refuses an unreadable one up front (restore
+# addresses its item by path, so it still works without a listing): the
+# scans run in process substitutions whose errors cannot reach the caller, so
+# without this an unreadable trash is reported as "AI trash is empty."
+case "${1:-}" in
+  status|list|suggest|empty) _require_readable_trash "$TRASH_DIR" || exit 1 ;;
+esac
 
 case "${1:-}" in
   status)            cmd_status ;;

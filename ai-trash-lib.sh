@@ -17,6 +17,14 @@ else
   BOOT_SYSTEM_TRASH_DIR="$HOME/.local/share/Trash/files"
 fi
 
+# The macOS tag reader/writer, by absolute path. A PATH lookup let a dead pip
+# console-script shim (/usr/local/bin/xattr, whose python@3.11 interpreter had
+# been removed) shadow the system tool on the 2015 MacBook Air: every tag write
+# failed, ai-trash-cleanup only reclaims tagged items, and the trash grew until
+# the disk alarm fired (2026-11-09, t_261109_061445_867). AI_TRASH_XATTR exists
+# so tests can inject a failing or noisy xattr; nothing else sets it.
+AI_TRASH_XATTR="${AI_TRASH_XATTR:-/usr/bin/xattr}"
+
 # ─── Configuration ─────────────────────────────────────────────────────
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/ai-trash/config.sh"
 
@@ -786,27 +794,70 @@ _remove_trash_item() {
 _write_meta() {
   local file="$1" orig_path="$2" deleted_at="$3" deleted_by="$4" deleted_proc="$5" orig_size="$6" proc_chain="$7"
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -s -w com.ai-trash.original-path     "$orig_path"   "$file" >/dev/null 2>&1
-    xattr -s -w com.ai-trash.deleted-at        "$deleted_at"  "$file" >/dev/null 2>&1
-    xattr -s -w com.ai-trash.deleted-by        "$deleted_by"  "$file" >/dev/null 2>&1
-    xattr -s -w com.ai-trash.deleted-by-process "$deleted_proc" "$file" >/dev/null 2>&1
-    [[ -n "$orig_size" ]] && xattr -s -w com.ai-trash.original-size "$orig_size" "$file" >/dev/null 2>&1
-    [[ -n "$proc_chain" ]] && xattr -s -w com.ai-trash.process-chain "$proc_chain" "$file" >/dev/null 2>&1
+    _set_tag "$file" original-path      "$orig_path"
+    _set_tag "$file" deleted-at         "$deleted_at"
+    _set_tag "$file" deleted-by         "$deleted_by"
+    _set_tag "$file" deleted-by-process "$deleted_proc"
+    [[ -n "$orig_size" ]] && _set_tag "$file" original-size "$orig_size"
+    [[ -n "$proc_chain" ]] && _set_tag "$file" process-chain "$proc_chain"
   else
-    printf 'original-path=%s\ndeleted-at=%s\ndeleted-by=%s\ndeleted-by-process=%s\noriginal-size=%s\nprocess-chain=%s\n' \
-      "$orig_path" "$deleted_at" "$deleted_by" "$deleted_proc" "$orig_size" "$proc_chain" \
-      > "$(_meta_path "$file")" 2>/dev/null || true
+    local meta err
+    meta=$(_meta_path "$file")
+    if ! err=$(printf 'original-path=%s\ndeleted-at=%s\ndeleted-by=%s\ndeleted-by-process=%s\noriginal-size=%s\nprocess-chain=%s\n' \
+        "$orig_path" "$deleted_at" "$deleted_by" "$deleted_proc" "$orig_size" "$proc_chain" \
+        2>&1 > "$meta"); then
+      _warn_untagged "$file" "sidecar $meta" "${err:-write failed}"
+    fi
   fi
+  return 0
 }
 
 _write_meta_field() {
   local file="$1" key="$2" value="$3"
   [[ -z "$value" ]] && return 0
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    xattr -s -w "com.ai-trash.$key" "$value" "$file" >/dev/null 2>&1 || true
+    _set_tag "$file" "$key" "$value"
   else
-    printf '%s=%s\n' "$key" "$value" >> "$(_meta_path "$file")" 2>/dev/null || true
+    local meta err
+    meta=$(_meta_path "$file")
+    if ! err=$(printf '%s=%s\n' "$key" "$value" 2>&1 >> "$meta"); then
+      _warn_untagged "$file" "sidecar $meta" "${err:-write failed}"
+    fi
   fi
+  return 0
+}
+
+# Write one com.ai-trash.<key> xattr. xattr(1) reports errors on stdout, so
+# both streams are captured (never leaked into the caller's rm output) and a
+# failure is reported on stderr instead of being discarded. The deletion itself
+# already happened, so a tagging failure warns rather than failing the rm.
+_set_tag() {
+  local file="$1" key="$2" value="$3" err rc
+  err=$("$AI_TRASH_XATTR" -s -w "com.ai-trash.$key" "$value" "$file" 2>&1) && return 0
+  rc=$?
+  _warn_untagged "$file" "$key via $AI_TRASH_XATTR (exit $rc)" "${err:-no output}"
+  return 0
+}
+
+# Succeeds when the trash directory is absent (nothing trashed yet) or can be
+# listed. Fails with one stderr line when it exists but cannot be listed: macOS
+# TCC denies a non-GUI process (ssh, some daemons) a listing of ~/.Trash, and
+# every scan here discards find's errors, so an unreadable trash used to read as
+# an empty one and a cleanup that reclaimed nothing exited 0.
+_require_readable_trash() {
+  local dir="$1" err
+  [[ -e "$dir" ]] || return 0
+  err=$(/bin/ls -f -- "$dir" 2>&1 >/dev/null) && return 0
+  printf 'ai-trash: cannot read %s: %s\n' "$dir" "${err:-listing failed}" >&2
+  return 1
+}
+
+# One stderr line naming the untagged item: an untagged item is invisible to
+# ai-trash-cleanup and the ai-trash CLI, so it is never reclaimed.
+_warn_untagged() {
+  local file="$1" what="$2" detail="$3"
+  printf 'ai-trash: could not tag %s: %s: %s (ai-trash-cleanup will not reclaim it)\n' \
+    "$file" "$what" "$detail" >&2
 }
 
 # ─── Resolve trash directories ─────────────────────────────────────────

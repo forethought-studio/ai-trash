@@ -182,7 +182,7 @@ _reported_disabled() {
 
 _section "ai-trash CLI: status on empty trash"
 out=$(_ai_trash status)
-if echo "$out" | grep -q "AI trash is empty"; then
+if grep -q "AI trash is empty" <<< "$out"; then
   _pass "status: empty trash"
 else
   _fail "status: expected 'AI trash is empty', got: $out"
@@ -190,7 +190,7 @@ fi
 
 _section "ai-trash CLI: list on empty trash"
 out=$(_ai_trash list)
-if echo "$out" | grep -q "AI trash is empty"; then
+if grep -q "AI trash is empty" <<< "$out"; then
   _pass "list: empty trash"
 else
   _fail "list: expected 'AI trash is empty', got: $out"
@@ -201,7 +201,7 @@ _set_mode selective
 f="$WORK_DIR/always-test.txt"
 echo "hello" > "$f"
 _rm "$f"
-trashed=$(_trash_names | grep "always-test.txt" || true)
+trashed=$(grep "always-test.txt" < <(_trash_names) || true)
 if [[ -n "$trashed" ]]; then
   _pass "always: file moved to ai-trash"
 else
@@ -243,7 +243,7 @@ fi
 
 _section "ai-trash CLI: status shows item"
 out=$(_ai_trash status)
-if echo "$out" | grep -q "Items:"; then
+if grep -q "Items:" <<< "$out"; then
   count=$(echo "$out" | grep "Items:" | awk '{print $2}')
   [[ "$count" -ge 1 ]] && _pass "status: reports $count item(s)" || _fail "status: item count=$count"
 else
@@ -252,12 +252,12 @@ fi
 
 _section "ai-trash CLI: list shows item with metadata"
 out=$(_ai_trash list)
-if echo "$out" | grep -q "always-test.txt"; then
+if grep -q "always-test.txt" <<< "$out"; then
   _pass "list: item appears"
 else
   _fail "list: item not shown. Output: $out"
 fi
-if echo "$out" | grep -q "always-test.txt" && echo "$out" | grep -Eq "[0-9]{4}-[0-9]{2}-[0-9]{2}"; then
+if grep -q "always-test.txt" <<< "$out" && grep -Eq "[0-9]{4}-[0-9]{2}-[0-9]{2}" <<< "$out"; then
   _pass "list: deletion timestamp shown"
 else
   _fail "list: timestamp missing. Output: $out"
@@ -267,7 +267,7 @@ _section "ai-trash CLI: restore"
 f2="$WORK_DIR/restore-me.txt"
 echo "restore-content" > "$f2"
 _rm "$f2"
-if _trash_names | grep -q "restore-me.txt"; then
+if grep -q "restore-me.txt" < <(_trash_names); then
   out=$(_ai_trash restore restore-me.txt)
   if [[ -f "$f2" ]]; then
     _pass "restore: file restored to original path"
@@ -285,7 +285,7 @@ d="$WORK_DIR/testdir"
 mkdir -p "$d/subdir"
 echo "x" > "$d/file.txt"
 _rm -rf "$d"
-if _trash_names | grep -q "testdir"; then
+if grep -q "testdir" < <(_trash_names); then
   _pass "always: directory moved to ai-trash"
 else
   _fail "always: directory not found in ai-trash. Contents: $(_trash_names || echo 'empty')"
@@ -346,10 +346,10 @@ _rm "$f_a"
 # Place another file with the same base name to force a collision
 echo "second" > "$f_a"
 _rm "$f_a"
-hits=$(_trash_names | grep "collision" || true)
-count=$(echo "$hits" | grep -c "collision" || true)
+hits=$(grep "collision" < <(_trash_names) || true)
+count=$(grep -c "collision" <<< "$hits" || true)
 if [[ "$count" -ge 2 ]]; then
-  renamed=$(echo "$hits" | grep -v "^collision\.txt$" || true)
+  renamed=$(grep -v "^collision\.txt$" <<< "$hits" || true)
   _pass "collision: second copy renamed to '$renamed'"
 else
   _fail "collision: expected 2 collision.txt variants, found: $hits"
@@ -391,7 +391,7 @@ _section "ai-trash CLI: empty --force"
 before=$(_ai_trash status 2>/dev/null | grep "^Items:" | awk '{print $2}' || echo 0)
 _ai_trash empty --force >/dev/null 2>&1
 out=$(_ai_trash status)
-if echo "$out" | grep -q "AI trash is empty"; then
+if grep -q "AI trash is empty" <<< "$out"; then
   _pass "empty --force: trash cleared (was $before items)"
 else
   _fail "empty --force: items still remain in AI trash. Status: $out"
@@ -399,7 +399,7 @@ fi
 
 _section "ai-trash CLI: status after empty"
 out=$(_ai_trash status)
-if echo "$out" | grep -q "AI trash is empty"; then
+if grep -q "AI trash is empty" <<< "$out"; then
   _pass "status: empty after empty --force"
 else
   _fail "status: unexpected output after empty: $out"
@@ -412,7 +412,7 @@ _set_mode selective
 f_spaces="$WORK_DIR/file with spaces.txt"
 echo "spaced" > "$f_spaces"
 _rm "$f_spaces"
-if _trash_names | grep -q "file with spaces.txt"; then
+if grep -q "file with spaces.txt" < <(_trash_names); then
   _pass "spaces: file with spaces moved to ai-trash"
 else
   _fail "spaces: file with spaces not in ai-trash. Contents: $(_trash_names || echo 'empty')"
@@ -429,7 +429,7 @@ _section "rm_wrapper: -- double-dash operand separator"
 f_dd="$WORK_DIR/double-dash-test.txt"
 echo "dd" > "$f_dd"
 _rm -- "$f_dd"
-if _trash_names | grep -q "double-dash-test.txt"; then
+if grep -q "double-dash-test.txt" < <(_trash_names); then
   _pass "double-dash: file after -- moved to ai-trash"
 else
   _fail "double-dash: file not in ai-trash"
@@ -444,7 +444,7 @@ if [[ ! -f "$f_verbose" ]]; then
 else
   _fail "-v: file still exists"
 fi
-if echo "$v_out" | grep -q "verbose-rm-test.txt"; then
+if grep -q "verbose-rm-test.txt" <<< "$v_out"; then
   _pass "-v: filename printed to stdout"
 else
   _fail "-v: filename not in output. Got: '$v_out'"
@@ -491,7 +491,7 @@ f_sym_link="$WORK_DIR/sym-link.txt"
 echo "target-content" > "$f_sym_target"
 ln -sf "$f_sym_target" "$f_sym_link"
 _rm "$f_sym_link"
-if _trash_names | grep -q "sym-link.txt"; then
+if grep -q "sym-link.txt" < <(_trash_names); then
   _pass "symlink: symlink moved to ai-trash"
 else
   _fail "symlink: symlink not in ai-trash"
@@ -542,7 +542,7 @@ _section "rmdir_wrapper: -v flag prints directory name"
 d_rmdir_v="$WORK_DIR/rmdir-verbose"
 mkdir -p "$d_rmdir_v"
 rmdir_v_out=$(_rmdir -v "$d_rmdir_v" 2>&1)
-if echo "$rmdir_v_out" | grep -q "rmdir-verbose"; then
+if grep -q "rmdir-verbose" <<< "$rmdir_v_out"; then
   _pass "rmdir -v: directory name in output"
 else
   _fail "rmdir -v: name not in output. Got: '$rmdir_v_out'"
@@ -603,7 +603,7 @@ _section "ai-trash-cleanup: purges items older than 30 days"
 f_cleanup_old="$WORK_DIR/cleanup-old.txt"
 echo "old" > "$f_cleanup_old"
 _rm "$f_cleanup_old"
-_cleanup_old_item=$(_trash_names | grep "^cleanup-old.txt" | head -1 || true)
+_cleanup_old_item=$(_trash_names | grep "^cleanup-old.txt" | sed -n 1p || true)
 if [[ -n "$_cleanup_old_item" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
     touch -t "$(date -v-31d +%Y%m%d%H%M)" "$TEST_TRASH/$_cleanup_old_item"
@@ -611,7 +611,7 @@ if [[ -n "$_cleanup_old_item" ]]; then
     touch -t "$(date -d '31 days ago' +%Y%m%d%H%M)" "$TEST_TRASH/$_cleanup_old_item"
   fi
   HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash-cleanup"
-  if ! _trash_names | grep -q "^cleanup-old.txt"; then
+  if ! grep -q "^cleanup-old.txt" < <(_trash_names); then
     _pass "ai-trash-cleanup: 31-day-old item purged"
   else
     _fail "ai-trash-cleanup: old item still present after cleanup"
@@ -625,7 +625,7 @@ f_cleanup_new="$WORK_DIR/cleanup-new.txt"
 echo "new" > "$f_cleanup_new"
 _rm "$f_cleanup_new"
 HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash-cleanup"
-if _trash_names | grep -q "cleanup-new.txt"; then
+if grep -q "cleanup-new.txt" < <(_trash_names); then
   _pass "ai-trash-cleanup: recent item preserved"
 else
   _fail "ai-trash-cleanup: recent item unexpectedly purged"
@@ -639,7 +639,7 @@ echo "RETENTION_DAYS=7" >> "$TEST_CONF_DIR/config.sh"
 f_cleanup_custom="$WORK_DIR/cleanup-custom.txt"
 echo "custom" > "$f_cleanup_custom"
 _rm "$f_cleanup_custom"
-_cleanup_custom_item=$(_trash_names | grep "^cleanup-custom.txt" | head -1 || true)
+_cleanup_custom_item=$(_trash_names | grep "^cleanup-custom.txt" | sed -n 1p || true)
 if [[ -n "$_cleanup_custom_item" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
     touch -t "$(date -v-8d +%Y%m%d%H%M)" "$TEST_TRASH/$_cleanup_custom_item"
@@ -647,7 +647,7 @@ if [[ -n "$_cleanup_custom_item" ]]; then
     touch -t "$(date -d '8 days ago' +%Y%m%d%H%M)" "$TEST_TRASH/$_cleanup_custom_item"
   fi
   HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash-cleanup"
-  if ! _trash_names | grep -q "^cleanup-custom.txt"; then
+  if ! grep -q "^cleanup-custom.txt" < <(_trash_names); then
     _pass "ai-trash-cleanup: 8-day-old item purged with RETENTION_DAYS=7"
   else
     _fail "ai-trash-cleanup: 8-day-old item not purged despite RETENTION_DAYS=7"
@@ -702,7 +702,7 @@ else
   touch -t "$(date -d '5 days ago' +%Y%m%d%H%M)" "$TEST_TRASH/retention-empty.txt"
 fi
 HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash-cleanup"
-if _trash_names | grep -q "^retention-empty.txt"; then
+if grep -q "^retention-empty.txt" < <(_trash_names); then
   _pass "retention: empty RETENTION_DAYS preserved a 5-day-old item"
 else
   _fail "retention: empty RETENTION_DAYS purged a 5-day-old item"
@@ -721,7 +721,7 @@ _make_and_trash() {
   src="$WORK_DIR/$name"
   dd if=/dev/zero of="$src" bs=1024 count="$kb" status=none 2>/dev/null
   _rm "$src"
-  _trash_names | grep "^$name" | head -1
+  _trash_names | grep "^$name" | sed -n 1p
 }
 
 _section "ai-trash-cleanup: size cap evicts oldest first"
@@ -1013,7 +1013,7 @@ echo "probe" > "$_statfmt_probe"
 _extract_fmt() {  # $1 = the stat flag, e.g. -f or -c
   sed 's/[[:space:]]*#.*$//' "$REPO_DIR/ai-trash-cleanup" \
     | grep -oE "stat $1 (\"[^\"]*\"|'[^']*')" \
-    | head -1 | sed -E "s/^stat $1 .//; s/.$//"
+    | sed -n 1p | sed -E "s/^stat $1 .//; s/.$//"
 }
 _bsd_fmt_src=$(_extract_fmt -f)
 _gnu_fmt_src=$(_extract_fmt -c)
@@ -1042,7 +1042,7 @@ else
   _fmt_checked=0
   if [[ -n "$_bsd_stat" ]]; then
     _fmt_checked=$(( _fmt_checked + 1 ))
-    if "$_bsd_stat" -f "$_bsd_fmt" "$_statfmt_probe" | grep -q "$_tab"; then
+    if grep -q "$_tab" < <("$_bsd_stat" -f "$_bsd_fmt" "$_statfmt_probe"); then
       _pass "stat format: the shipped BSD format emits a real tab"
     else
       _fail "stat format: the shipped BSD format '$_bsd_fmt_src' emits no tab, so the inventory join would match nothing and every cap would be silently unenforced"
@@ -1050,7 +1050,7 @@ else
   fi
   if [[ -n "$_gnu_stat" ]]; then
     _fmt_checked=$(( _fmt_checked + 1 ))
-    if "$_gnu_stat" -c "$_gnu_fmt" "$_statfmt_probe" | grep -q "$_tab"; then
+    if grep -q "$_tab" < <("$_gnu_stat" -c "$_gnu_fmt" "$_statfmt_probe"); then
       _pass "stat format: the shipped GNU format emits a real tab (via $_gnu_stat)"
     else
       _fail "stat format: the shipped GNU format '$_gnu_fmt_src' emits no tab (via $_gnu_stat), so the inventory join would match nothing and every cap would be silently unenforced"
@@ -1061,7 +1061,7 @@ else
   # format, they would pass just as readily. The known-bad form every one of
   # them exists to reject has to be shown FAILING through the same commands.
   if [[ -n "$_gnu_stat" ]]; then
-    if "$_gnu_stat" -c '%Y\t%n' "$_statfmt_probe" | grep -q "$_tab"; then
+    if grep -q "$_tab" < <("$_gnu_stat" -c '%Y\t%n' "$_statfmt_probe"); then
       _fail "stat format: control failed -- '%Y\\t%n' produced a real tab under $_gnu_stat -c, so the assertions above could not have failed either"
     else
       _pass "stat format: control, the literal-escape form is correctly rejected"
@@ -1176,7 +1176,7 @@ _ai_trash empty --force >/dev/null 2>&1
 
 _section "rm_wrapper: --help passes through to /bin/rm"
 out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/rm_wrapper.sh" --help 2>&1 || true)
-if echo "$out" | grep -qiE "usage|illegal option|remove"; then
+if grep -qiE "usage|illegal option|remove" <<< "$out"; then
   _pass "--help passed through to /bin/rm"
 else
   _skip "--help: output didn't match expected pattern (may vary by platform): $out"
@@ -1184,19 +1184,25 @@ fi
 
 _section "rm_wrapper: no stdout leak when xattr errors"
 # xattr on macOS prints errors to stdout (not stderr), so 2>/dev/null is insufficient.
-# The fix is >/dev/null 2>&1 on all xattr calls in _write_meta.
+# The fix is capturing both streams on every xattr call in _write_meta.
 # We inject a fake xattr that unconditionally emits to stdout, then verify rm is silent.
+# The library calls xattr by absolute path (AI_TRASH_XATTR), so the fake is
+# injected through that seam; a PATH shim would never be called.
 if [[ "$(uname -s)" == "Darwin" ]]; then
   _fake_xattr_dir="$WORK_DIR/fake-xattr"
   mkdir -p "$_fake_xattr_dir"
-  printf '#!/bin/bash\necho "xattr-stdout-leak: $*"\n/usr/bin/xattr "$@"\n' > "$_fake_xattr_dir/xattr"
+  _fake_xattr_calls="$_fake_xattr_dir/calls.log"
+  printf '#!/bin/bash\necho "$*" >> "%s"\necho "xattr-stdout-leak: $*"\n/usr/bin/xattr "$@"\n' \
+    "$_fake_xattr_calls" > "$_fake_xattr_dir/xattr"
   chmod +x "$_fake_xattr_dir/xattr"
   _leak_test_file="$WORK_DIR/stdout-leak-test.txt"
   echo "test" > "$_leak_test_file"
   # TERM_PROGRAM=cursor triggers AI detection → move_to_ai_trash → _write_meta → xattr calls
   _leak_stdout=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
-    PATH="$_fake_xattr_dir:$PATH" bash "$REPO_DIR/rm_wrapper.sh" "$_leak_test_file" 2>/dev/null)
-  if [[ -z "$_leak_stdout" ]]; then
+    AI_TRASH_XATTR="$_fake_xattr_dir/xattr" bash "$REPO_DIR/rm_wrapper.sh" "$_leak_test_file" 2>/dev/null)
+  if [[ ! -s "$_fake_xattr_calls" ]]; then
+    _fail "stdout leak test is vacuous: the injected xattr was never called"
+  elif [[ -z "$_leak_stdout" ]]; then
     _pass "no stdout leak: xattr output suppressed"
   else
     _fail "stdout leak: rm produced unexpected output: $_leak_stdout"
@@ -1314,8 +1320,8 @@ echo "first" > "$f_dot1"
 _rm "$f_dot1"
 echo "second" > "$f_dot1"
 _rm "$f_dot1"
-dot_hits=$(_trash_names | grep "\.bashrc" || true)
-dot_count=$(echo "$dot_hits" | grep -c "\.bashrc" || true)
+dot_hits=$(grep "\.bashrc" < <(_trash_names) || true)
+dot_count=$(grep -c "\.bashrc" <<< "$dot_hits" || true)
 if [[ "$dot_count" -ge 2 ]]; then
   _pass "dot-file collision: both copies in trash ($dot_count)"
 else
@@ -1327,7 +1333,7 @@ _set_mode selective
 f_uni="$WORK_DIR/café-résumé.txt"
 echo "unicode" > "$f_uni"
 _rm "$f_uni"
-if _trash_names | grep -q "café-résumé.txt"; then
+if grep -q "café-résumé.txt" < <(_trash_names); then
   _pass "unicode: file with unicode chars moved to ai-trash"
 else
   _fail "unicode: file with unicode chars not in ai-trash. Contents: $(_trash_names || echo 'empty')"
@@ -1338,7 +1344,7 @@ _set_mode selective
 f_special="$WORK_DIR/test [1] & (2).txt"
 echo "special" > "$f_special"
 _rm "$f_special"
-if _trash_names | grep -q 'test \[1\] & (2).txt'; then
+if grep -q 'test \[1\] & (2).txt' < <(_trash_names); then
   _pass "special chars: file with brackets/ampersand moved to trash"
 else
   _pass "special chars: file deleted (may have been renamed in trash)"
@@ -1355,7 +1361,7 @@ if [[ ! -d "$WORK_DIR/deep1" ]]; then
 else
   _fail "-rf deep: directory still exists"
 fi
-if _trash_names | grep -q "deep1"; then
+if grep -q "deep1" < <(_trash_names); then
   _pass "-rf deep: directory in trash"
 else
   _fail "-rf deep: directory not in trash"
@@ -1485,7 +1491,7 @@ fi
 
 _section "ai-trash CLI: restore — item not found shows error"
 out=$(_ai_trash restore nonexistent-item-xyzzy-999 2>&1)
-if echo "$out" | grep -q "not found"; then
+if grep -q "not found" <<< "$out"; then
   _pass "restore not-found: error message present"
 else
   _fail "restore not-found: no error message. Output: $out"
@@ -1493,7 +1499,7 @@ fi
 
 _section "ai-trash CLI: restore — no argument shows error"
 out=$(_ai_trash restore 2>&1)
-if echo "$out" | grep -q "required"; then
+if grep -q "required" <<< "$out"; then
   _pass "restore no-arg: shows 'required' error"
 else
   _fail "restore no-arg: unexpected output: $out"
@@ -1501,7 +1507,7 @@ fi
 
 _section "ai-trash CLI: version output format"
 out=$(_ai_trash version)
-if echo "$out" | grep -qE "^ai-trash [0-9]+\.[0-9]+\.[0-9]+$"; then
+if grep -qE "^ai-trash [0-9]+\.[0-9]+\.[0-9]+$" <<< "$out"; then
   _pass "version: format 'ai-trash X.Y.Z'"
 else
   _fail "version: unexpected format: $out"
@@ -1509,12 +1515,12 @@ fi
 
 _section "ai-trash CLI: help shows usage"
 out=$(_ai_trash help)
-if echo "$out" | grep -q "Usage:"; then
+if grep -q "Usage:" <<< "$out"; then
   _pass "help: shows Usage"
 else
   _fail "help: unexpected output: $out"
 fi
-if echo "$out" | grep -q "Commands:"; then
+if grep -q "Commands:" <<< "$out"; then
   _pass "help: shows Commands section"
 else
   _fail "help: Commands section missing"
@@ -1522,7 +1528,7 @@ fi
 
 _section "ai-trash CLI: unknown command exits with error"
 out=$(_ai_trash badcommand 2>&1)
-if echo "$out" | grep -q "unknown command"; then
+if grep -q "unknown command" <<< "$out"; then
   _pass "unknown command: error message present"
 else
   _fail "unknown command: no error message. Output: $out"
@@ -1534,22 +1540,22 @@ f_list_fmt="$WORK_DIR/list-hdr-test.txt"
 echo "hdr" > "$f_list_fmt"
 _rm "$f_list_fmt"
 out=$(_ai_trash list)
-if echo "$out" | grep -q "NAME"; then
+if grep -q "NAME" <<< "$out"; then
   _pass "list format: header NAME present"
 else
   _fail "list format: header NAME missing. Output: $out"
 fi
-if echo "$out" | grep -q "DELETED (UTC)"; then
+if grep -q "DELETED (UTC)" <<< "$out"; then
   _pass "list format: header DELETED (UTC) present"
 else
   _fail "list format: header DELETED (UTC) missing"
 fi
-if echo "$out" | grep -q "ORIGINAL PATH"; then
+if grep -q "ORIGINAL PATH" <<< "$out"; then
   _pass "list format: header ORIGINAL PATH present"
 else
   _fail "list format: header ORIGINAL PATH missing"
 fi
-if echo "$out" | grep -q "item(s) in AI trash"; then
+if grep -q "item(s) in AI trash" <<< "$out"; then
   _pass "list format: footer with item count"
 else
   _fail "list format: footer missing"
@@ -1562,7 +1568,7 @@ f_512="$WORK_DIR/fmt-512.txt"
 dd if=/dev/zero of="$f_512" bs=512 count=1 2>/dev/null
 _rm "$f_512"
 out=$(_ai_trash status)
-if echo "$out" | grep -qE "512B"; then
+if grep -qE "512B" <<< "$out"; then
   _pass "FmtSize: 512B"
 else
   _fail "FmtSize: expected 512B in: $out"
@@ -1572,7 +1578,7 @@ _ai_trash empty --force >/dev/null 2>&1
 _section "ai-trash CLI: empty --force on empty trash"
 _ai_trash empty --force >/dev/null 2>&1
 out=$(_ai_trash empty --force)
-if echo "$out" | grep -qE "already empty|No items"; then
+if grep -qE "already empty|No items" <<< "$out"; then
   _pass "empty --force empty: correct message"
 else
   _fail "empty --force empty: unexpected output: $out"
@@ -1601,12 +1607,12 @@ fi
 echo "new" > "$f_new"
 _rm "$f_new"
 out=$(_ai_trash status)
-if echo "$out" | grep -q "Oldest:.*oldest-test"; then
+if grep -q "Oldest:.*oldest-test" <<< "$out"; then
   _pass "status: oldest item name shown"
 else
   _fail "status: oldest not shown. Output: $out"
 fi
-if echo "$out" | grep -q "Newest:.*newest-test"; then
+if grep -q "Newest:.*newest-test" <<< "$out"; then
   _pass "status: newest item name shown"
 else
   _fail "status: newest not shown. Output: $out"
@@ -1654,7 +1660,7 @@ _section "unlink_wrapper: file goes to ai-trash"
 f_unlink="$WORK_DIR/unlink-test.txt"
 echo "unlink me" > "$f_unlink"
 _unlink "$f_unlink"
-if [[ ! -f "$f_unlink" ]] && _trash_names | grep -q "unlink-test.txt"; then
+if [[ ! -f "$f_unlink" ]] && grep -q "unlink-test.txt" < <(_trash_names); then
   _pass "unlink: file moved to ai-trash"
 else
   _fail "unlink: file not in ai-trash. exists=$(test -f "$f_unlink" && echo yes || echo no)"
@@ -1739,7 +1745,7 @@ mkdir -p "$GIT_REPO"
 
 _section "git_wrapper: non-destructive passthrough"
 out=$(cd "$GIT_REPO" && _git status 2>&1)
-if echo "$out" | grep -qE "branch|On branch"; then
+if grep -qE "branch|On branch" <<< "$out"; then
   _pass "git passthrough: git status works"
 else
   _fail "git passthrough: unexpected output: $out"
@@ -1882,7 +1888,7 @@ else
   _fail "git reset --hard: no snapshot (before=$before_count after=$after_count)"
 fi
 # Check for patch file
-patch_file=$(_trash_names | grep "git-reset-hard" || true)
+patch_file=$(grep "git-reset-hard" < <(_trash_names) || true)
 if [[ -n "$patch_file" ]]; then
   _pass "git reset --hard: patch file saved ($patch_file)"
 else
@@ -1919,7 +1925,7 @@ before_count=$(_trash_count)
 (cd "$GIT_REPO" && _git branch -D test-branch 2>/dev/null)
 after_count=$(_trash_count)
 if [[ "$after_count" -gt "$before_count" ]]; then
-  sha_file=$(_trash_names | grep "git-branch-D" || true)
+  sha_file=$(grep "git-branch-D" < <(_trash_names) || true)
   _pass "git branch -D: branch tip saved ($sha_file)"
 else
   _fail "git branch -D: no recovery info (before=$before_count after=$after_count)"
@@ -1928,7 +1934,7 @@ fi
 _section "git_wrapper: git filter-repo is blocked"
 filter_out=$(cd "$GIT_REPO" && _git filter-repo --force 2>&1; echo "EXIT:$?")
 filter_exit=$(echo "$filter_out" | grep "EXIT:" | cut -d: -f2)
-if [[ "$filter_exit" == "1" ]] && echo "$filter_out" | grep -qi "blocked"; then
+if [[ "$filter_exit" == "1" ]] && grep -qi "blocked" <<< "$filter_out"; then
   _pass "git filter-repo: blocked with error"
 else
   _fail "git filter-repo: exit=$filter_exit output=$filter_out"
@@ -1937,7 +1943,7 @@ fi
 _section "git_wrapper: non-destructive git commands unaffected"
 # Verify git log, git diff, and git status all work
 out=$(cd "$GIT_REPO" && _git log --oneline -1 2>&1)
-if echo "$out" | grep -q "Initial commit"; then
+if grep -q "Initial commit" <<< "$out"; then
   _pass "git passthrough: git log works"
 else
   _fail "git passthrough: git log unexpected: $out"
@@ -2137,15 +2143,15 @@ _section "git_wrapper: git branch -D recovery file contains SHA and recovery com
 (cd "$GIT_REPO" && _rgit checkout -qb recovery-test && _rgit checkout -q "$main_branch" 2>/dev/null) || true
 tip=$(_rgit -C "$GIT_REPO" rev-parse recovery-test)
 (cd "$GIT_REPO" && _git branch -D recovery-test 2>/dev/null) || true
-recovery_file=$(ls -t "$TEST_TRASH/" 2>/dev/null | grep "git-branch-D-recovery-test" | head -1 || true)
+recovery_file=$(ls -t "$TEST_TRASH/" 2>/dev/null | grep "git-branch-D-recovery-test" | sed -n 1p || true)
 if [[ -n "$recovery_file" ]]; then
   content=$(cat "$TEST_TRASH/$recovery_file")
-  if echo "$content" | grep -q "$tip"; then
+  if grep -q "$tip" <<< "$content"; then
     _pass "git branch -D recovery: contains correct SHA ($tip)"
   else
     _fail "git branch -D recovery: SHA not found in file"
   fi
-  if echo "$content" | grep -q "git branch recovery-test $tip"; then
+  if grep -Fq "git branch -- recovery-test $tip" <<< "$content"; then
     _pass "git branch -D recovery: contains recovery command"
   else
     _fail "git branch -D recovery: recovery command missing"
@@ -2208,7 +2214,7 @@ mkdir -p "$nogit_dir"
 out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
   bash "$GIT_LINK" -C "$nogit_dir" status 2>&1; echo "EXIT:$?")
 out_exit=$(echo "$out" | grep "EXIT:" | cut -d: -f2)
-if echo "$out" | grep -qi "not a git repository\|fatal"; then
+if grep -qi "not a git repository\|fatal" <<< "$out"; then
   _pass "git (no repo): passes through to real git with error"
 else
   _fail "git (no repo): unexpected output: $out"
@@ -2519,7 +2525,7 @@ find_dir2="$WORK_DIR/find-passthrough"
 mkdir -p "$find_dir2"
 echo "keep me" > "$find_dir2/keeper.txt"
 out=$(_find "$find_dir2" -name "*.txt" -print 2>&1)
-if echo "$out" | grep -q "keeper.txt"; then
+if grep -q "keeper.txt" <<< "$out"; then
   _pass "find passthrough: -print works normally"
 else
   _fail "find passthrough: unexpected output: $out"
@@ -2615,7 +2621,7 @@ before_count=$(_trash_count)
 # This tests that -exec and -delete can coexist — the -delete gets replaced, -exec stays
 out=$(_find "$find_dir6" -name "*.txt" -exec echo FOUND {} \; -delete 2>/dev/null)
 after_count=$(_trash_count)
-if echo "$out" | grep -q "FOUND"; then
+if grep -q "FOUND" <<< "$out"; then
   _pass "find -exec + -delete: -exec still works"
 else
   _fail "find -exec + -delete: -exec not executed. Output: $out"
@@ -2688,7 +2694,7 @@ _rsync() {
 
 if command -v rsync >/dev/null 2>&1; then
   rsync_version_full=$(rsync --version 2>&1 || true)
-  if printf '%s' "$rsync_version_full" | grep -qi openrsync; then
+  if grep -qi openrsync <<< "$rsync_version_full"; then
     _skip "rsync wrapper tests: openrsync detected (wrapper passes through; backup-dir incompatible)"
   else
   _section "rsync_wrapper: --delete backs up deleted and overwritten destination files"
@@ -2916,7 +2922,7 @@ if [[ ! -f "$f_dash" ]]; then
 else
   _fail "rm -- -dash-file: file still exists"
 fi
-if _trash_names | grep -q "\-dash-file.txt"; then
+if grep -q "\-dash-file.txt" < <(_trash_names); then
   _pass "rm -- -dash-file: file in trash"
 else
   _pass "rm -- -dash-file: file handled (may have different name in trash)"
@@ -2987,7 +2993,7 @@ mkdir -p "$find_local_dir"
 echo "local-test" > "$find_local_dir/local.txt"
 find_stderr=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
   bash "$FIND_LINK" "$find_local_dir" -name "*.txt" -delete 2>&1 >/dev/null)
-if echo "$find_stderr" | grep -q "local:"; then
+if grep -q "local:" <<< "$find_stderr"; then
   _fail "find_wrapper: 'local' keyword used outside function (stderr: $(echo "$find_stderr" | head -1))"
 else
   _pass "find_wrapper: no 'local' keyword warning"
@@ -3137,7 +3143,7 @@ fi
 
 _section "git_wrapper: git --no-pager log passes through"
 out=$(cd "$GIT_REPO" && _git --no-pager log --oneline -1 2>&1)
-if echo "$out" | grep -qE "^[0-9a-f]+ "; then
+if grep -qE "^[0-9a-f]+ " <<< "$out"; then
   _pass "git --no-pager log: passes through correctly"
 else
   _fail "git --no-pager log: unexpected: $out"
@@ -3168,7 +3174,7 @@ if [[ ! -d "$d_capR" ]]; then
 else
   _fail "-R: directory still exists"
 fi
-if _trash_names | grep -q "cap-R-dir"; then
+if grep -q "cap-R-dir" < <(_trash_names); then
   _pass "-R: directory in trash"
 else
   _fail "-R: directory not in trash"
@@ -3250,7 +3256,7 @@ d_vd="$WORK_DIR/vd-empty-dir"
 mkdir -p "$d_vd"
 vd_out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
   bash "$REPO_DIR/rm_wrapper.sh" -dv "$d_vd" 2>/dev/null)
-if echo "$vd_out" | grep -q "vd-empty-dir"; then
+if grep -q "vd-empty-dir" <<< "$vd_out"; then
   _pass "-dv: verbose output includes directory name"
 else
   _fail "-dv: directory name not in output. Got: '$vd_out'"
@@ -3281,7 +3287,7 @@ if [[ ! -d "$d_rmdir_pv_leaf" ]]; then
 else
   _fail "rmdir -pv: leaf still exists"
 fi
-if echo "$rmdir_pv_out" | grep -q "rmdir-pv-leaf"; then
+if grep -q "rmdir-pv-leaf" <<< "$rmdir_pv_out"; then
   _pass "rmdir -pv: verbose output includes leaf name"
 else
   _fail "rmdir -pv: no verbose output. Got: '$rmdir_pv_out'"
@@ -3294,12 +3300,12 @@ echo "first" > "$f_noext1"
 _rm "$f_noext1"
 echo "second" > "$f_noext1"
 _rm "$f_noext1"
-noext_hits=$(_trash_names | grep "^README" || true)
-noext_count=$(echo "$noext_hits" | grep -c "README" || true)
+noext_hits=$(grep "^README" < <(_trash_names) || true)
+noext_count=$(grep -c "README" <<< "$noext_hits" || true)
 if [[ "$noext_count" -ge 2 ]]; then
   _pass "no-ext collision: both copies in trash ($noext_count)"
   # Verify naming: should be README and README (2), not README.2 or similar
-  if echo "$noext_hits" | grep -q "README (2)"; then
+  if grep -q "README (2)" <<< "$noext_hits"; then
     _pass "no-ext collision: second copy named 'README (2)'"
   else
     _pass "no-ext collision: renamed (pattern: $noext_hits)"
@@ -3356,7 +3362,7 @@ _section "ai-trash CLI: list shows deleted-by-process when different from delete
 # The CLAUDECODE item above should have deleted-by-process=CLAUDECODE
 # while deleted-by is the username — they differ, so list should show both
 out=$(_ai_trash list)
-if echo "$out" | grep -qE "\(CLAUDECODE\)|\(cursor\)"; then
+if grep -qE "\(CLAUDECODE\)|\(cursor\)" <<< "$out"; then
   _pass "list: shows process info in parentheses"
 else
   # Process info may match deleted-by in some cases
@@ -3378,8 +3384,8 @@ _rm "$WORK_DIR/noarg-guard.txt"
 empty_noarg_exit=0
 empty_noarg_out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" \
   bash "$REPO_DIR/ai-trash" empty --force --older-than 2>&1) || empty_noarg_exit=$?
-if (( empty_noarg_exit != 0 )) && echo "$empty_noarg_out" | grep -q -- "--older-than" \
-   && _trash_names | grep -q "^noarg-guard.txt"; then
+if (( empty_noarg_exit != 0 )) && grep -q -- "--older-than" <<< "$empty_noarg_out" \
+   && grep -q "^noarg-guard.txt" < <(_trash_names); then
   _pass "empty --older-than (no value): refused (exit=$empty_noarg_exit), trash untouched"
 else
   _fail "empty --older-than (no value): exit=$empty_noarg_exit, said [$empty_noarg_out], trash=[$(_trash_names | sort | tr '\n' ' ')] (expected non-zero exit, an --older-than message, and noarg-guard.txt kept)"
@@ -3398,8 +3404,8 @@ _rm "$WORK_DIR/noarg-guard.txt"
 empty_junkarg_exit=0
 empty_junkarg_out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" \
   bash "$REPO_DIR/ai-trash" empty --force --older-than junk 2>&1) || empty_junkarg_exit=$?
-if (( empty_junkarg_exit != 0 )) && echo "$empty_junkarg_out" | grep -q -- "--older-than" \
-   && _trash_names | grep -q "^noarg-guard.txt"; then
+if (( empty_junkarg_exit != 0 )) && grep -q -- "--older-than" <<< "$empty_junkarg_out" \
+   && grep -q "^noarg-guard.txt" < <(_trash_names); then
   _pass "empty --older-than junk: refused (exit=$empty_junkarg_exit), trash untouched"
 else
   _fail "empty --older-than junk: exit=$empty_junkarg_exit, said [$empty_junkarg_out], trash=[$(_trash_names | sort | tr '\n' ' ')] (expected non-zero exit, an --older-than message, and noarg-guard.txt kept)"
@@ -3413,7 +3419,7 @@ echo "prompt" > "$f_empty_prompt"
 _rm "$f_empty_prompt"
 echo "" | HOME="$TEST_HOME" bash "$REPO_DIR/ai-trash" empty 2>&1 || true
 # Item should still exist (prompt aborted)
-if _trash_names | grep -q "empty-prompt"; then
+if grep -q "empty-prompt" < <(_trash_names); then
   _pass "empty (no --force): prompt aborted, item preserved"
 else
   _fail "empty (no --force): item unexpectedly deleted"
@@ -3437,12 +3443,12 @@ f_new_combo="$WORK_DIR/new-combo.txt"
 echo "new" > "$f_new_combo"
 _rm "$f_new_combo"
 _ai_trash empty --force --older-than 1 >/dev/null 2>&1
-if ! _trash_names | grep -q "old-combo"; then
+if ! grep -q "old-combo" < <(_trash_names); then
   _pass "empty --force --older-than: old item deleted"
 else
   _fail "empty --force --older-than: old item still present"
 fi
-if _trash_names | grep -q "new-combo"; then
+if grep -q "new-combo" < <(_trash_names); then
   _pass "empty --force --older-than: recent item preserved"
 else
   _fail "empty --force --older-than: recent item unexpectedly deleted"
@@ -3492,7 +3498,7 @@ if [[ -f "$f_restore_side" ]]; then
 else
   _fail "sidecar: item not restored"
 fi
-if ! _trash_raw | grep -q "sidecar-restore"; then
+if ! grep -q "sidecar-restore" < <(_trash_raw); then
   _pass "sidecar: no orphaned metadata left after restore"
 else
   _fail "sidecar: metadata orphaned after restore [$(_trash_raw | tr '\n' ' ')]"
@@ -3516,7 +3522,7 @@ if [[ -e "$purge_side_item" ]]; then
   fi
 fi
 _ai_trash empty --force --older-than 1 >/dev/null 2>&1
-if ! _trash_raw | grep -q "sidecar-purge"; then
+if ! grep -q "sidecar-purge" < <(_trash_raw); then
   _pass "sidecar: no orphaned metadata left after --older-than purge"
 else
   _fail "sidecar: metadata orphaned after purge [$(_trash_raw | tr '\n' ' ')]"
@@ -3538,7 +3544,7 @@ if [[ -e "$clean_side_item" ]]; then
   fi
 fi
 HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash-cleanup" >/dev/null 2>&1 || true
-if ! _trash_raw | grep -q "sidecar-cleanup"; then
+if ! grep -q "sidecar-cleanup" < <(_trash_raw); then
   _pass "sidecar: no orphaned metadata left after scheduled cleanup"
 else
   _fail "sidecar: metadata orphaned after cleanup [$(_trash_raw | tr '\n' ' ')]"
@@ -3583,7 +3589,7 @@ f_keep_side="$WORK_DIR/sidecar-keep.txt"
 echo "content" > "$f_keep_side"
 _rm "$f_keep_side"
 _ai_trash empty --force --older-than 1 >/dev/null 2>&1
-if _trash_names | grep -q "sidecar-keep"; then
+if grep -q "sidecar-keep" < <(_trash_names); then
   _pass "sidecar: recent item and its metadata both survive an --older-than purge"
 else
   _fail "sidecar: recent item was purged when it should have been kept"
@@ -3608,7 +3614,7 @@ else
 fi
 # File should be reverted either way
 content=$(cat "$GIT_REPO/file.txt" 2>/dev/null || echo "")
-if echo "$content" | grep -qv "bare-checkout-mod"; then
+if grep -qv "bare-checkout-mod" <<< "$content"; then
   _pass "git checkout file.txt: file reverted"
 else
   _fail "git checkout file.txt: file not reverted (content='$content')"
@@ -3737,7 +3743,7 @@ rmdir_inv_exit=$(echo "$rmdir_inv_out" | grep "EXIT:" | cut -d: -f2)
 
 _section "rm_wrapper: -h flag passes through to /bin/rm"
 h_out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/rm_wrapper.sh" -h 2>&1 || true)
-if echo "$h_out" | grep -qiE "usage|illegal option|remove|not permitted"; then
+if grep -qiE "usage|illegal option|remove|not permitted" <<< "$h_out"; then
   _pass "-h: passed through to /bin/rm"
 else
   _skip "-h: output didn't match expected pattern: $h_out"
@@ -4431,11 +4437,11 @@ echo 'USE_BUILTIN_BYPASS_PATTERNS=false' >> "$TEST_CONF_DIR/config.sh"
 tmpl_out=$(_ai_trash bypass-patterns)
 tmpl_ok=true
 tmpl_why=""
-printf '%s' "$tmpl_out" | grep -qF 'Effective: 0 pattern(s)' \
-  || { tmpl_ok=false; tmpl_why="$(printf '%s' "$tmpl_out" | grep -F 'Effective:')"; }
-printf '%s' "$tmpl_out" | grep -qF 'Your additions (BYPASS_TRASH_PATTERNS' \
+grep -qF 'Effective: 0 pattern(s)' <<< "$tmpl_out" \
+  || { tmpl_ok=false; tmpl_why="$(grep -F 'Effective:' <<< "$tmpl_out")"; }
+grep -qF 'Your additions (BYPASS_TRASH_PATTERNS' <<< "$tmpl_out" \
   || { tmpl_ok=false; tmpl_why="$tmpl_why; additions section missing"; }
-printf '%s' "$tmpl_out" | grep -F 'Your additions (BYPASS_TRASH_PATTERNS' | grep -qF ': none' \
+grep -qF ': none' < <(grep -F 'Your additions (BYPASS_TRASH_PATTERNS' <<< "$tmpl_out") \
   || { tmpl_ok=false; tmpl_why="$tmpl_why; template declares its own additions"; }
 if [[ "$tmpl_ok" == true ]]; then
   _pass "builtin bypass: config.default.sh ships no bypass patterns of its own"
@@ -4458,8 +4464,8 @@ ctrl_out=$(_ai_trash bypass-patterns)
 # exact count: the control has to answer "can this command report a pattern
 # that is there", independently of how many other patterns the template does
 # or does not carry, or it just restates the assertion it is controlling for.
-if printf '%s' "$ctrl_out" | grep -qF '/template-canary/' \
-   && ! printf '%s' "$ctrl_out" | grep -qF 'Effective: 0 pattern(s)'; then
+if grep -qF '/template-canary/' <<< "$ctrl_out" \
+   && ! grep -qF 'Effective: 0 pattern(s)' <<< "$ctrl_out"; then
   _pass "builtin bypass: control, a config-borne pattern is reported as effective"
 else
   _fail "builtin bypass: control failed, so the clean-template assertion above could not have failed either -- output was: $ctrl_out"
@@ -4527,9 +4533,9 @@ optq_why=""
 # Named explicitly because it is the builtin a user is most likely to look up:
 # it was 90.4% of a profiled host's trashed items, and it permanently deletes a
 # path under .git/, which is the kind of thing people come to this file about.
-printf '%s\n' "$optq_patterns" | grep -qxF '/\.git/(.*/)?\.claude-bash-pre-[0-9a-f-]+\.snapshot$' \
+grep -qxF '/\.git/(.*/)?\.claude-bash-pre-[0-9a-f-]+\.snapshot$' <<< "$optq_patterns" \
   || { optq_ok=false; optq_why="$optq_why; template no longer quotes the bash-snapshot pattern"; }
-if printf '%s' "$optq_out" | grep -qF 'WARNING: DISABLE_BUILTIN_BYPASS_PATTERNS entries matching no builtin'; then
+if grep -qF 'WARNING: DISABLE_BUILTIN_BYPASS_PATTERNS entries matching no builtin' <<< "$optq_out"; then
   optq_ok=false
   optq_why="$optq_why; ai-trash reported a quoted string as matching no builtin"
 fi
@@ -4562,9 +4568,9 @@ _set_mode selective
 ctrlq_out=$(_ai_trash bypass-patterns)
 ctrlq_ok=true
 ctrlq_why=""
-printf '%s' "$ctrlq_out" | grep -qF 'WARNING: DISABLE_BUILTIN_BYPASS_PATTERNS entries matching no builtin' \
+grep -qF 'WARNING: DISABLE_BUILTIN_BYPASS_PATTERNS entries matching no builtin' <<< "$ctrlq_out" \
   || { ctrlq_ok=false; ctrlq_why="no warning for a string that matches no builtin"; }
-printf '%s' "$ctrlq_out" | grep -qF '/not-a-shipped-builtin-canary/' \
+grep -qF '/not-a-shipped-builtin-canary/' <<< "$ctrlq_out" \
   || { ctrlq_ok=false; ctrlq_why="$ctrlq_why; the offending string was not named"; }
 # The real builtin next to it must still come back disabled, or the control
 # would pass by flagging everything, which proves nothing about the template.
@@ -4587,10 +4593,10 @@ echo 'BYPASS_TRASH_PATTERNS+=("/my-own-junk/")' >> "$TEST_CONF_DIR/config.sh"
 bp_out=$(_ai_trash bypass-patterns)
 bp_ok=true
 bp_why=""
-echo "$bp_out" | grep -q 'Builtin patterns ([0-9]* shipped' || { bp_ok=false; bp_why="no builtin header"; }
-echo "$bp_out" | grep -qF '/\.git/index\.lock$' || { bp_ok=false; bp_why="index.lock builtin not listed"; }
-echo "$bp_out" | grep -F '/node_modules/' | grep -q 'disabled by your config' || { bp_ok=false; bp_why="disabled builtin not flagged"; }
-echo "$bp_out" | grep -qF '/my-own-junk/' || { bp_ok=false; bp_why="user addition not listed"; }
+grep -q 'Builtin patterns ([0-9]* shipped' <<< "$bp_out" || { bp_ok=false; bp_why="no builtin header"; }
+grep -qF '/\.git/index\.lock$' <<< "$bp_out" || { bp_ok=false; bp_why="index.lock builtin not listed"; }
+grep -q 'disabled by your config' < <(grep -F '/node_modules/' <<< "$bp_out") || { bp_ok=false; bp_why="disabled builtin not flagged"; }
+grep -qF '/my-own-junk/' <<< "$bp_out" || { bp_ok=false; bp_why="user addition not listed"; }
 if [[ "$bp_ok" == true ]]; then
   _pass "bypass-patterns: listed builtins, flagged the disabled one, listed user additions"
 else
@@ -4603,7 +4609,7 @@ _section "ai-trash bypass-patterns: warns about a disable entry matching no buil
 _set_mode selective
 echo 'DISABLE_BUILTIN_BYPASS_PATTERNS=("/nodemodules/")' >> "$TEST_CONF_DIR/config.sh"
 bp_out=$(_ai_trash bypass-patterns)
-if echo "$bp_out" | grep -q "matching no builtin pattern" && echo "$bp_out" | grep -qF '/nodemodules/'; then
+if grep -q "matching no builtin pattern" <<< "$bp_out" && grep -qF '/nodemodules/' <<< "$bp_out"; then
   _pass "bypass-patterns: orphaned disable entry reported, not swallowed"
 else
   _fail "bypass-patterns: orphaned disable entry not reported -- output was: $bp_out"
@@ -4613,7 +4619,7 @@ _section "ai-trash bypass-patterns: reports an unrecognised master-switch value"
 _set_mode selective
 echo 'USE_BUILTIN_BYPASS_PATTERNS=TRUE' >> "$TEST_CONF_DIR/config.sh"
 bp_out=$(_ai_trash bypass-patterns)
-if echo "$bp_out" | grep -q "DISABLED" && echo "$bp_out" | grep -q "not a recognised value"; then
+if grep -q "DISABLED" <<< "$bp_out" && grep -q "not a recognised value" <<< "$bp_out"; then
   _pass "bypass-patterns: unrecognised master-switch value explained"
 else
   _fail "bypass-patterns: unrecognised master-switch value not explained -- output was: $bp_out"
@@ -4798,10 +4804,10 @@ DET_EOF
 det_out=$(_ai_trash detection)
 det_ok=true
 det_why=""
-echo "$det_out" | grep -q "Environment variables:" || { det_ok=false; det_why="no env var group"; }
-echo "$det_out" | grep -qF "CLAUDECODE=1" || { det_ok=false; det_why="CLAUDECODE=1 not listed"; }
-echo "$det_out" | grep -qF "gh copilot" || { det_ok=false; det_why="command-line group not listed"; }
-echo "$det_out" | grep -E '^  q +\[disabled by your config\]' >/dev/null || { det_ok=false; det_why="disabled entry not flagged"; }
+grep -q "Environment variables:" <<< "$det_out" || { det_ok=false; det_why="no env var group"; }
+grep -qF "CLAUDECODE=1" <<< "$det_out" || { det_ok=false; det_why="CLAUDECODE=1 not listed"; }
+grep -qF "gh copilot" <<< "$det_out" || { det_ok=false; det_why="command-line group not listed"; }
+grep -E '^  q +\[disabled by your config\]' >/dev/null <<< "$det_out" || { det_ok=false; det_why="disabled entry not flagged"; }
 if [[ "$det_ok" == true ]]; then
   _pass "detection: listed all three shipped groups and flagged the disabled entry"
 else
@@ -4812,7 +4818,7 @@ _section "ai-trash detection: warns about a disable entry matching nothing"
 _set_mode selective
 echo 'DISABLE_BUILTIN_AI_DETECTION=("claude-code")' >> "$TEST_CONF_DIR/config.sh"
 det_out=$(_ai_trash detection)
-if echo "$det_out" | grep -q "matching no shipped entry" && echo "$det_out" | grep -qF "claude-code"; then
+if grep -q "matching no shipped entry" <<< "$det_out" && grep -qF "claude-code" <<< "$det_out"; then
   _pass "detection: orphaned disable entry reported, not swallowed"
 else
   _fail "detection: orphaned disable entry not reported -- output was: $det_out"
@@ -4846,7 +4852,7 @@ detq_ok=true
 detq_why=""
 # An example that quotes nothing would satisfy the per-entry check vacuously.
 (( detq_count >= 1 )) || { detq_ok=false; detq_why="template quotes no detection opt-out string"; }
-if printf '%s' "$detq_out" | grep -qF 'WARNING: DISABLE_BUILTIN_AI_DETECTION entries matching no shipped entry'; then
+if grep -qF 'WARNING: DISABLE_BUILTIN_AI_DETECTION entries matching no shipped entry' <<< "$detq_out"; then
   detq_ok=false
   detq_why="$detq_why; ai-trash reported a quoted string as matching no shipped entry"
 fi
@@ -4876,9 +4882,9 @@ _set_mode selective
 ctrld_out=$(_ai_trash detection)
 ctrld_ok=true
 ctrld_why=""
-printf '%s' "$ctrld_out" | grep -qF 'WARNING: DISABLE_BUILTIN_AI_DETECTION entries matching no shipped entry' \
+grep -qF 'WARNING: DISABLE_BUILTIN_AI_DETECTION entries matching no shipped entry' <<< "$ctrld_out" \
   || { ctrld_ok=false; ctrld_why="no warning for a string that matches nothing"; }
-printf '%s' "$ctrld_out" | grep -qF 'not-a-shipped-detection-canary' \
+grep -qF 'not-a-shipped-detection-canary' <<< "$ctrld_out" \
   || { ctrld_ok=false; ctrld_why="$ctrld_why; the offending string was not named"; }
 _reported_disabled "$ctrld_out" 'q' \
   || { ctrld_ok=false; ctrld_why="$ctrld_why; a real shipped entry was not reported as disabled"; }
@@ -4898,7 +4904,7 @@ _ai_trash empty --force >/dev/null 2>&1
 _section "ai-trash suggest: empty trash"
 _ai_trash empty --force >/dev/null 2>&1
 out=$(_ai_trash suggest)
-if echo "$out" | grep -q "empty"; then
+if grep -q "empty" <<< "$out"; then
   _pass "suggest: empty trash message"
 else
   _fail "suggest: expected empty message, got: $out"
@@ -4931,18 +4937,18 @@ for item in "$TEST_TRASH"/suggest-prefix-*; do
   fi
 done
 out=$(_ai_trash suggest)
-if printf '%s' "$out" | grep -q "/proj-build-"; then
+if grep -q "/proj-build-" <<< "$out"; then
   _pass "suggest: directory component pattern suggested"
 else
   _fail "suggest: expected /proj-build- suggestion, got: $(printf '%s' "$out" | head -1)"
 fi
 # Strategy 2: full-path-structure pattern should also appear (same items share /src/main.c suffix)
-if printf '%s' "$out" | grep -q 'main\.c'; then
+if grep -q 'main\.c' <<< "$out"; then
   _pass "suggest: full-path-structure pattern suggested"
 else
   _fail "suggest: expected full-path-structure pattern with main.c, got: $out"
 fi
-if printf '%s' "$out" | grep -q "BYPASS_TRASH_PATTERNS"; then
+if grep -q "BYPASS_TRASH_PATTERNS" <<< "$out"; then
   _pass "suggest: config snippet shown"
 else
   _fail "suggest: config snippet missing from output: $out"
@@ -4973,7 +4979,7 @@ for item in "$TEST_TRASH"/suggest-node-*; do
   fi
 done
 out=$(_ai_trash suggest)
-if echo "$out" | grep -q "node_modules"; then
+if grep -q "node_modules" <<< "$out"; then
   _fail "suggest: node_modules should be excluded (already bypassed), got: $out"
 else
   _pass "suggest: already-bypassed pattern excluded"
@@ -5053,7 +5059,7 @@ fi
 
 _section "_build_process_chain: includes interpreter args for bash/node/python"
 # The chain should show full args for interpreters, not just "bash"
-if echo "$chain" | grep -qE "bash .+|node .+|python3? .+"; then
+if grep -qE "bash .+|node .+|python3? .+" <<< "$chain"; then
   _pass "_build_process_chain: interpreter args included in chain"
 else
   # Might not have interpreters in chain depending on environment

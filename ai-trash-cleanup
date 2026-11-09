@@ -38,6 +38,15 @@ SIZE_EVICTION_GRACE_HOURS=24   # recent items exempt from cap eviction
 # we need -mtime +((N-1)).  Guard against RETENTION_DAYS<=0.
 _mtime_arg=$(( RETENTION_DAYS > 0 ? RETENTION_DAYS - 1 : 0 ))
 
+# Refuse an unreadable trash before any scan: every find below discards its
+# errors, so a trash this process may not list used to purge nothing and exit
+# 0, and the scheduler saw a healthy run while the trash kept growing.
+if [[ "$PLATFORM" == "Darwin" ]]; then
+  _require_readable_trash "$HOME/.Trash" || exit 1
+else
+  _require_readable_trash "$HOME/.local/share/Trash/ai-trash" || exit 1
+fi
+
 if [[ "$PLATFORM" == "Darwin" ]]; then
   # Purge xattr-tagged items in ~/.Trash/ older than RETENTION_DAYS days.
   # -xattrname does the tag match inside find, so selecting ai-trash's own
