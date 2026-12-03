@@ -83,9 +83,9 @@ _ai_trash() {
 _timeout_fallback() {
   local _secs="$1"; shift
   "$@" &
-  local _pid=$! _i=0
+  local _pid=$! _i=0 _limit=$(( _secs * 5 ))
   while kill -0 "$_pid" 2>/dev/null; do
-    if (( _i >= _secs * 5 )); then
+    if (( _i >= _limit )); then
       kill -TERM "$_pid" 2>/dev/null || true
       sleep 0.5
       kill -KILL "$_pid" 2>/dev/null || true
@@ -2372,6 +2372,34 @@ else
   _fail "_ait_resolve_real: $_resolver_why"
 fi
 
+_section "lib: _ait_resolve_real runs the Homebrew binary a wrapper link displaced"
+# install.sh's `ln -sf` replaces <prefix>/bin/<name> (Homebrew's keg link) with a
+# wrapper link. The binary that PATH entry ran before the install is the keg's
+# <prefix>/opt/<name>/bin/<name>; falling through to a /usr/bin copy ran Apple's
+# older git 2.37 and rsync 2.6.9 on a Homebrew host. Positive: keg present ->
+# resolver returns it. Negative control: no keg -> resolver never returns the wrapper
+# entry or anything under that prefix.
+_keg_root="$WORK_DIR/keg-prefix"
+mkdir -p "$_keg_root/bin" "$_keg_root/opt/git/bin" "$_keg_root/nokeg/bin"
+ln -sf "$REPO_DIR/git_wrapper.sh" "$_keg_root/bin/git"
+ln -sf /bin/echo "$_keg_root/opt/git/bin/git"   # compiled stand-in, not a #! script
+ln -sf "$REPO_DIR/git_wrapper.sh" "$_keg_root/nokeg/bin/git"
+_keg_resolve() {
+  env PATH="$1:/usr/bin:/bin" bash -c 'source "$1"/ai-trash-lib.sh; _ait_resolve_real git' _ "$REPO_DIR" 2>"$WORK_DIR/keg-resolve.err"
+}
+_keg_with=$(_keg_resolve "$_keg_root/bin") || _keg_with="(status $?: $(cat "$WORK_DIR/keg-resolve.err"))"
+_keg_without=$(_keg_resolve "$_keg_root/nokeg/bin") || _keg_without="(status $?: $(cat "$WORK_DIR/keg-resolve.err"))"
+if [[ "$_keg_with" == "$_keg_root/opt/git/bin/git" ]]; then
+  _pass "_ait_resolve_real: a wrapper link at <prefix>/bin/git resolves to <prefix>/opt/git/bin/git"
+else
+  _fail "_ait_resolve_real: displaced keg not returned (got '$_keg_with', want '$_keg_root/opt/git/bin/git')"
+fi
+if [[ -n "$_keg_without" && "$_keg_without" != "$_keg_root"/* && "$_keg_without" != "("* ]]; then
+  _pass "_ait_resolve_real: with no keg the wrapper link is skipped, not returned"
+else
+  _fail "_ait_resolve_real: no-keg control returned '$_keg_without'"
+fi
+
 _section "lib: recursion guard breaks both ways (belt: tag seen; suspenders: depth>8)"
 # Belt: if the wrapper's own tag is already in the chain, exec a real binary now.
 # Suspenders: if depth ever exceeds 8, bail to a real binary. Both must TERMINATE
@@ -4642,7 +4670,7 @@ _ai_trash empty --force >/dev/null 2>&1
 # deliberately disabled: otherwise a Claude Code or Codex ancestor can make
 # tier 2 match and mask the tier-1 regression these tests are about.
 _write_legacy_detection_config() {
-  cat > "$TEST_CONF_DIR/config.sh" <<'LEGACY_EOF'
+  cat > "$TEST_CONF_DIR/config.sh" <<'LEGACYCONF'
 MODE=selective
 AI_ENV_VARS=(
   "TERM_PROGRAM=cursor"
@@ -4662,7 +4690,7 @@ DISABLE_BUILTIN_AI_DETECTION=(
   "claude"
   "codex"
 )
-LEGACY_EOF
+LEGACYCONF
 }
 
 # Run rm_wrapper.sh signalling AI-ness with $1 ("VAR=VALUE", or "none" for no
@@ -4752,13 +4780,13 @@ _section "builtin detection: DISABLE_BUILTIN_AI_DETECTION turns shipped entries 
 # supported host-agent signatures have to go, or the tier-2 walk can still
 # match the test runner's ancestry.
 _write_legacy_detection_config
-cat >> "$TEST_CONF_DIR/config.sh" <<'DIS_EOF'
+cat >> "$TEST_CONF_DIR/config.sh" <<'DISCONF'
 DISABLE_BUILTIN_AI_DETECTION=(
   "CLAUDECODE=1"
   "claude"
   "codex"
 )
-DIS_EOF
+DISCONF
 det_dis="$WORK_DIR/detect-disabled.txt"
 echo "data" > "$det_dis"
 before_count=$(_trash_count)
@@ -4797,10 +4825,10 @@ _ai_trash empty --force >/dev/null 2>&1
 
 _section "ai-trash detection: lists shipped entries and flags a disabled one"
 _set_mode selective
-cat >> "$TEST_CONF_DIR/config.sh" <<'DET_EOF'
+cat >> "$TEST_CONF_DIR/config.sh" <<'DETCONF'
 DISABLE_BUILTIN_AI_DETECTION=("q")
 AI_PROCESSES+=(mytool)
-DET_EOF
+DETCONF
 det_out=$(_ai_trash detection)
 det_ok=true
 det_why=""

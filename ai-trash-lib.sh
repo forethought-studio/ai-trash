@@ -469,27 +469,38 @@ _ait_build_effective_ai_detection
 # INVARIANT enforced structurally: the result is ALWAYS a compiled binary whose
 # first two bytes are not '#!', never a shell-script wrapper. This makes
 # wrapper-into-wrapper mutual recursion impossible regardless of PATH order.
-# Walks PATH first, then a standard fallback set. Skips any candidate that is
-# (a) a symlink resolving to a *_wrapper.sh, or (b) a '#!' script of any kind.
+# Walks PATH first, then a standard fallback set. A candidate that is (a) a
+# symlink resolving to a *_wrapper.sh, or (b) a '#!' script of any kind is never
+# returned. Such an entry at <prefix>/bin/<name> stands where Homebrew's keg link
+# was (install.sh's `ln -sf` replaces it), so the keg binary it displaced,
+# reachable through <prefix>/opt/<name>/bin/<name>, is the one that PATH entry
+# ran and is returned in its place. Without that step git and rsync silently fell
+# through to the older /usr/bin copies (Apple git 2.37 lacks `cat-file -Z`).
 # Returns 127 and prints to stderr if no real binary is found.
 # Usage: REAL_GIT=$(_ait_resolve_real git)
 _ait_resolve_real() {
-  local name="$1" dir candidate _magic
+  local name="$1" dir candidate entry _magic
   local -a dirs=()
   local IFS=:
   read -ra dirs <<<"$PATH"
   IFS=' '
   dirs+=(/opt/homebrew/bin /usr/local/bin /usr/bin /bin)
   for dir in "${dirs[@]}"; do
-    [[ -n "$dir" && -x "$dir/$name" && ! -d "$dir/$name" ]] || continue
-    candidate="$dir/$name"
+    entry="$dir/$name"
+    [[ -n "$dir" && -x "$entry" && ! -d "$entry" ]] || continue
+    candidate="$entry"
     while [[ -L "$candidate" ]]; do candidate=$(readlink "$candidate"); done
-    [[ "${candidate##*/}" == *_wrapper.sh ]] && continue   # never our own wrapper
     # Read the magic byte from the PATH entry itself (the OS follows the link),
     # not the possibly-relative readlink target which may not resolve from CWD.
-    _magic=""; read -rn2 _magic 2>/dev/null < "$dir/$name" || true
-    [[ "$_magic" == '#!' ]] && continue                    # never ANY script wrapper
-    printf '%s' "$dir/$name"
+    _magic=""; read -rn2 _magic 2>/dev/null < "$entry" || true # allow-silent-catch: an unreadable file has no magic, so it is taken as a binary and its exec reports the real error
+    if [[ "${candidate##*/}" == *_wrapper.sh || "$_magic" == '#!' ]]; then
+      # Never our own wrapper, never ANY script wrapper: the displaced keg or nothing.
+      entry="${dir%/bin}/opt/$name/bin/$name"
+      [[ "$entry" != "$dir/$name" && -x "$entry" && ! -d "$entry" ]] || continue
+      _magic=""; read -rn2 _magic 2>/dev/null < "$entry" || true # allow-silent-catch: an unreadable keg binary has no magic, so it is taken as a binary and its exec reports the real error
+      [[ "$_magic" == '#!' ]] && continue
+    fi
+    printf '%s' "$entry"
     return 0
   done
   echo "ai-trash: cannot find real $name binary" >&2
