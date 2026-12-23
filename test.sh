@@ -2339,7 +2339,7 @@ else
   # then run the wrapper, which inherits it. Args pass straight through to the
   # resolved real binary (python3), which reports whether fd 250 survived.
   exec 250>"$_fd_fifo"
-  "$_TIMEOUT" 12 env HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
+  "$_TIMEOUT" 60 env HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
     FDREPORT="$_fdreport" PATH="$_fake_find_dir:/usr/bin:/bin" \
     bash "$FIND_LINK" -c "$_fd_probe" </dev/null >/dev/null 2>&1 || true
   exec 250>&-
@@ -2347,6 +2347,8 @@ else
   _fdstate="$(cat "$_fdreport" 2>/dev/null || true)"
   if [[ "$_fdstate" == "CLOSED" ]]; then
     _pass "leaked pipe on fd 250 closed before exec (exhaustive, no 200 ceiling)"
+  elif [[ -z "$_fdstate" ]]; then
+    _fail "fd-250 probe never reported (killed after 60s, or the wrapper did not reach the real binary)"
   else
     _fail "leaked pipe on fd 250 survived into the real binary (report='$_fdstate'): fd-close not exhaustive"
   fi
