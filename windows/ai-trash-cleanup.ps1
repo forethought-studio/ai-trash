@@ -65,34 +65,34 @@ $manifest = _ReadManifest
 $toKeep   = [System.Collections.Generic.List[object]]::new()
 
 foreach ($entry in $manifest) {
-    $old = $false
-    try {
-        $dt  = [DateTime]::Parse($entry.'deleted-at')
-        $old = ($dt -lt $cutoff)
-    } catch { }
-
-    if ($old) {
-        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
-        if ($null -ne $binItem) {
-            try {
-                $rFile = $binItem.Path
-                $iFile = _GetIFile -RFilePath $rFile
-                Microsoft.PowerShell.Management\Remove-Item -LiteralPath $rFile -Recurse -Force -ErrorAction Stop
-                if (Test-Path -LiteralPath $iFile) {
-                    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $iFile -Force -ErrorAction SilentlyContinue
-                }
-            } catch {
-                try {
-                    Write-EventLog -LogName Application -Source 'ai-trash-cleanup' `
-                        -EventId 1 -EntryType Warning `
-                        -Message "ai-trash-cleanup: failed to delete Recycle Bin item '$($entry.'original-path')': $_" `
-                        -ErrorAction SilentlyContinue
-                } catch { }
-            }
-        }
-        # Whether or not the bin item was found, drop from manifest.
-    } else {
+    $deletedAt = [DateTime]::MinValue
+    if (-not [DateTime]::TryParse($entry.'deleted-at', [ref]$deletedAt) -or $deletedAt -ge $cutoff) {
         $toKeep.Add($entry)
+        continue
+    }
+
+    $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
+    if ($binItem.State -eq 'Gone') { continue }
+    if ($binItem.State -eq 'Unresolved' -or -not (_RecycleBinItemIsOlderThan -Item $binItem -Cutoff $cutoff)) {
+        $toKeep.Add($entry)
+        continue
+    }
+
+    try {
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $binItem.Path -Recurse -Force -ErrorAction Stop
+    } catch {
+        $toKeep.Add($entry)
+        $message = "ai-trash-cleanup: failed to delete Recycle Bin item '$($entry.'original-path')': $_"
+        Write-Warning $message
+        try {
+            Write-EventLog -LogName Application -Source 'ai-trash-cleanup' `
+                -EventId 1 -EntryType Warning -Message $message -ErrorAction SilentlyContinue
+        } catch { Write-Verbose "ai-trash-cleanup: could not write to the event log: $_" }
+        continue
+    }
+    $iFile = _GetIFile -RFilePath $binItem.Path
+    if (Test-Path -LiteralPath $iFile) {
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $iFile -Force -ErrorAction Continue
     }
 }
 

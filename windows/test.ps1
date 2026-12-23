@@ -1209,7 +1209,7 @@ _AiTrash-WriteManifest -Entries $entries
 
 $listOutput = (_AiTrash @('list')) -join "`n"
 $legacyListLine = $listOutput -split "`n" | Where-Object { $_ -match '^legacy-delayed\.txt\s' }
-if ($LASTEXITCODE -eq 0 -and $legacyListLine -and $legacyListLine -notmatch '\bGONE\b') {
+if ($LASTEXITCODE -eq 0 -and $legacyListLine -and $legacyListLine -notmatch '\b(GONE|CHECK)\b') {
     _Pass 'list: showed the delayed legacy item as available'
 } else { _Fail "list: expected the delayed legacy item to be available. Output: $listOutput" }
 
@@ -1247,7 +1247,7 @@ foreach ($case in $legacyCases) {
 
     # Set both timestamps immediately before invoking the command. The cutoff
     # cases put the row just outside 30 days and the actual recycle time inside.
-    $cutoff = [DateTime]::UtcNow.AddDays(-30)
+    $cutoff = (Get-Date).AddDays(-30).ToUniversalTime()
     _SetBinDeletionTime -RecordPath $fixtureBin.RecordPath -DeletedAt ($cutoff.AddSeconds($case.BinSeconds))
     $entry.'deleted-at' = $cutoff.AddSeconds($case.RowSeconds).ToString('yyyy-MM-ddTHH:mm:ssZ')
     $expectedDates = @($entry.'deleted-at')

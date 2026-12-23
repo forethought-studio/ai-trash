@@ -130,23 +130,21 @@ function Cmd-Status {
 # ─── list ──────────────────────────────────────────────────────────────────────
 
 function Cmd-List {
-    $manifest     = _ReadManifest
-    $validEntries = [System.Collections.Generic.List[object]]::new()
-    $goneEntries  = [System.Collections.Generic.List[object]]::new()
-
-    foreach ($entry in $manifest) {
-        if ($null -ne (_FindInRecycleBin -Entry $entry -Manifest $manifest)) {
-            $validEntries.Add($entry)
-        } else {
-            $goneEntries.Add($entry)
-        }
-    }
-    if ($goneEntries.Count -gt 0) { _WriteManifest -Entries $validEntries }
-
-    $totalCount = $validEntries.Count + $goneEntries.Count
+    $manifest = @(_ReadManifest)
+    $totalCount = $manifest.Count
     if ($totalCount -eq 0) {
         Write-Host 'AI trash is empty.'
         return
+    }
+
+    $results = @(foreach ($entry in $manifest) {
+        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
+        [PSCustomObject]@{ Entry = $entry; State = $binItem.State }
+    })
+    $goneCount = @($results | Where-Object { $_.State -eq 'Gone' }).Count
+    $unresolvedCount = @($results | Where-Object { $_.State -eq 'Unresolved' }).Count
+    if ($goneCount -gt 0) {
+        _WriteManifest -Entries @($results | Where-Object { $_.State -ne 'Gone' } | ForEach-Object { $_.Entry })
     }
 
     # Determine terminal width for path column truncation.
@@ -159,8 +157,8 @@ function Cmd-List {
     Write-Host $hdr
     Write-Host $sep
 
-    # Restorable entries (confirmed in Recycle Bin).
-    foreach ($entry in ($validEntries | Sort-Object { $_.'deleted-at' })) {
+    foreach ($result in ($results | Sort-Object { $_.State -eq 'Gone' }, { $_.Entry.'deleted-at' })) {
+        $entry       = $result.Entry
         $origPath    = $entry.'original-path'
         $deletedAt   = $entry.'deleted-at'
         $deletedBy   = $entry.'deleted-by'
@@ -169,38 +167,28 @@ function Cmd-List {
         $name        = Split-Path $origPath -Leaf
 
         if ($deletedAt)  { $deletedAt = $deletedAt -replace 'T', ' ' -replace 'Z$', '' }
-        if ($rawSize -match '^\d+$') { $sizeStr = _FmtSize ([long]$rawSize) } else { $sizeStr = '-' }
+        $sizeStr = switch ($result.State) {
+            'Gone'       { 'GONE' }
+            'Unresolved' { 'CHECK' }
+            'Matched'    { if ($rawSize -match '^\d+$') { _FmtSize ([long]$rawSize) } else { '-' } }
+        }
         if (-not $origPath)  { $origPath  = '(unknown)' }
         if (-not $deletedAt) { $deletedAt = '(unknown)' }
         if (-not $deletedBy) { $deletedBy = '-' }
         if ($deletedProc -and $deletedProc -ne $deletedBy) { $deletedBy = "$deletedBy ($deletedProc)" }
         if ($origPath.Length -gt $pathWidth) { $origPath = '...' + $origPath.Substring($origPath.Length - ($pathWidth - 3)) }
 
-        Write-Host ('{0,-36}  {1,-20}  {2,-5}  {3,-10}  {4}' -f $name, $deletedAt, $sizeStr, $deletedBy, $origPath)
-    }
-
-    # Gone entries (no longer in Recycle Bin) — shown in red at the bottom.
-    foreach ($entry in ($goneEntries | Sort-Object { $_.'deleted-at' })) {
-        $origPath    = $entry.'original-path'
-        $deletedAt   = $entry.'deleted-at'
-        $deletedBy   = $entry.'deleted-by'
-        $deletedProc = $entry.'deleted-by-process'
-        $name        = Split-Path $origPath -Leaf
-
-        if ($deletedAt)  { $deletedAt = $deletedAt -replace 'T', ' ' -replace 'Z$', '' }
-        if (-not $origPath)  { $origPath  = '(unknown)' }
-        if (-not $deletedAt) { $deletedAt = '(unknown)' }
-        if (-not $deletedBy) { $deletedBy = '-' }
-        if ($deletedProc -and $deletedProc -ne $deletedBy) { $deletedBy = "$deletedBy ($deletedProc)" }
-        if ($origPath.Length -gt $pathWidth) { $origPath = '...' + $origPath.Substring($origPath.Length - ($pathWidth - 3)) }
-
-        Write-Host ('{0,-36}  {1,-20}  {2,-5}  {3,-10}  {4}' -f $name, $deletedAt, 'GONE', $deletedBy, $origPath) -ForegroundColor Red
+        $line = '{0,-36}  {1,-20}  {2,-5}  {3,-10}  {4}' -f $name, $deletedAt, $sizeStr, $deletedBy, $origPath
+        if ($result.State -eq 'Gone') { Write-Host $line -ForegroundColor Red } else { Write-Host $line }
     }
 
     Write-Host ''
     $footer = "$totalCount item(s) in AI trash"
-    if ($goneEntries.Count -gt 0) {
-        $footer += "  ($($goneEntries.Count) no longer in Recycle Bin — removed from tracking)"
+    if ($goneCount -gt 0) {
+        $footer += "  ($goneCount no longer in Recycle Bin and removed from tracking)"
+    }
+    if ($unresolvedCount -gt 0) {
+        $footer += "  (CHECK means no confirmed match in the Recycle Bin. Kept $unresolvedCount for review.)"
     }
     Write-Host $footer
 }
@@ -228,7 +216,7 @@ function Cmd-Restore {
         $origPath = $entry.'original-path'
         $binItem  = _FindInRecycleBin -Entry $entry -Manifest $manifest
 
-        if ($null -ne $binItem) {
+        if ($binItem.State -eq 'Matched') {
             if (Test-Path -LiteralPath $origPath) {
                 $response = Read-Host "$PROG`: '$origPath' already exists. Overwrite? [y/N]"
                 if ($response -notmatch '^[Yy]') {
@@ -262,6 +250,10 @@ function Cmd-Restore {
                 Write-Error "$PROG`: failed to restore '$target' from Recycle Bin: $_"
                 exit 1
             }
+        }
+        if ($binItem.State -eq 'Unresolved') {
+            Write-Warning "$PROG`: could not confirm a Recycle Bin match for '$target'. The entry is still tracked."
+            exit 1
         }
         # Bin item not found — the file may have been permanently deleted (Recycle Bin was
         # disabled or full at deletion time) or the user manually emptied the Recycle Bin.
@@ -307,23 +299,41 @@ function Cmd-Empty {
     $manifest = @(_ReadManifest)
     $toDelete = [System.Collections.Generic.List[object]]::new()
     $toKeep   = [System.Collections.Generic.List[object]]::new()
+    $goneCount = 0
+    $unresolvedCount = 0
+    $cutoff = if ($null -ne $olderThan) { (Get-Date).AddDays(-$olderThan) }
 
-    if ($null -ne $olderThan) {
-        $cutoff = (Get-Date).AddDays(-$olderThan)
-        foreach ($entry in $manifest) {
-            $keep = $true
-            try {
-                $dt = [DateTime]::Parse($entry.'deleted-at')
-                if ($dt -lt $cutoff) { $keep = $false }
-            } catch { }
-            if ($keep) { $toKeep.Add($entry) } else { $toDelete.Add($entry) }
+    foreach ($entry in $manifest) {
+        if ($null -ne $cutoff) {
+            $deletedAt = [DateTime]::MinValue
+            if (-not [DateTime]::TryParse($entry.'deleted-at', [ref]$deletedAt) -or $deletedAt -ge $cutoff) {
+                $toKeep.Add($entry)
+                continue
+            }
         }
-    } else {
-        $toDelete.AddRange($manifest)
+        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
+        switch ($binItem.State) {
+            'Gone' { $goneCount++ }
+            'Unresolved' {
+                $toKeep.Add($entry)
+                $unresolvedCount++
+            }
+            'Matched' {
+                if ($null -eq $cutoff -or (_RecycleBinItemIsOlderThan -Item $binItem -Cutoff $cutoff)) {
+                    $toDelete.Add([PSCustomObject]@{ Entry = $entry; Path = $binItem.Path })
+                } else {
+                    $toKeep.Add($entry)
+                }
+            }
+        }
     }
 
     $totalCount = $toDelete.Count
+    if ($unresolvedCount -gt 0) {
+        Write-Warning "$PROG`: kept $unresolvedCount item(s) without a confirmed Recycle Bin match."
+    }
     if ($totalCount -eq 0) {
+        if ($goneCount -gt 0) { _WriteManifest -Entries $toKeep }
         Write-Host 'No items to delete.'
         return
     }
@@ -338,21 +348,23 @@ function Cmd-Empty {
     }
 
     # Delete manifest (Recycle Bin) entries.
-    foreach ($entry in $toDelete) {
-        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
-        if ($null -ne $binItem) {
-            try {
-                $rFile = $binItem.Path
-                $iFile = _GetIFile -RFilePath $rFile
-                Microsoft.PowerShell.Management\Remove-Item -LiteralPath $rFile -Recurse -Force -ErrorAction SilentlyContinue
-                if (Test-Path -LiteralPath $iFile) {
-                    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $iFile -Force -ErrorAction SilentlyContinue
-                }
-            } catch { }
+    $deletedCount = 0
+    foreach ($item in $toDelete) {
+        try {
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $item.Path -Recurse -Force -ErrorAction Stop
+            $deletedCount++
+        } catch {
+            $toKeep.Add($item.Entry)
+            Write-Warning "$PROG`: could not delete '$($item.Entry.'original-path')': $_"
+            continue
+        }
+        $iFile = _GetIFile -RFilePath $item.Path
+        if (Test-Path -LiteralPath $iFile) {
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $iFile -Force -ErrorAction Continue
         }
     }
     _WriteManifest -Entries $toKeep
-    Write-Host "deleted $totalCount item(s)."
+    Write-Host "deleted $deletedCount item(s)."
 }
 
 # ─── dispatch ──────────────────────────────────────────────────────────────────

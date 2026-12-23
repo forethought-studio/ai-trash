@@ -3,53 +3,91 @@
 # Dot-sourced by ai-trash.ps1 and ai-trash-cleanup.ps1.
 # DO NOT dot-source from a PowerShell profile — use rm_wrapper.ps1 for that.
 
-# Finds the Recycle Bin item belonging to a manifest entry.
-# Rows without a recycle-name need a unique match at the recorded UTC second.
-# Returns [PSCustomObject]@{ Path = <$R file> }, or $null if not found.
+# Returns Matched (with the $R path), Gone, or Unresolved for a manifest row.
 function _FindInRecycleBin {
     param($Entry, [object[]]$Manifest)
-    $paths = @(_RecycleBinPaths -OriginalPath $Entry.'original-path')
-    if ($paths.Count -eq 0) { return $null }
+    $paths = @(_RecycleBinPaths -OriginalPath $Entry.'original-path' |
+        Where-Object { Test-Path -LiteralPath $_ })
+    if ($paths.Count -eq 0) { return [PSCustomObject]@{ State = 'Gone' } }
 
     $name = $Entry.PSObject.Properties['recycle-name']
     if ($name) {
-        if ($name.Value -isnot [string] -or $name.Value.Length -le 2 -or
-            -not $name.Value.StartsWith('$R', [StringComparison]::Ordinal)) { return $null }
-        foreach ($path in $paths) {
-            if ([string]::Equals([IO.Path]::GetFileName($path), $name.Value, [StringComparison]::Ordinal) -and
-                (Test-Path -LiteralPath $path)) { return [PSCustomObject]@{ Path = $path } }
+        if ($name.Value -is [string] -and $name.Value.Length -gt 2 -and
+            $name.Value.StartsWith('$R', [StringComparison]::Ordinal)) {
+            foreach ($path in $paths) {
+                if ([string]::Equals([IO.Path]::GetFileName($path), $name.Value, [StringComparison]::Ordinal)) {
+                    return [PSCustomObject]@{ State = 'Matched'; Path = $path; DeletedAt = $null }
+                }
+            }
         }
-        return $null
+        return [PSCustomObject]@{ State = 'Gone' }
     }
 
-    # Both manifest readers normalize deleted-at to the old wrapper's UTC format.
-    # A legacy row must be the only claimant on either side of the match.
-    $wanted = $Entry.'deleted-at'
-    if ($wanted -isnot [string] -or -not $wanted) { return $null }
     $samePath = @($Manifest | Where-Object { $_.'original-path' -ieq $Entry.'original-path' })
-    $legacyClaims = @($samePath | Where-Object {
-        -not $_.PSObject.Properties['recycle-name'] -and $_.'deleted-at' -eq $wanted
-    })
-    if ($legacyClaims.Count -ne 1) { return $null }
-
-    $datedPaths = @(foreach ($path in $paths) {
-        try {
-            $deleted = _DeletedAtUtc -RFilePath $path
-            if ($deleted.ToString('yyyy-MM-ddTHH:mm:ssZ') -eq $wanted) { $path }
-        } catch {
-            Write-Warning "ai-trash: could not read when '$path' was deleted: $_"
-            return $null
-        }
-    })
-    if ($datedPaths.Count -ne 1 -or -not (Test-Path -LiteralPath $datedPaths[0])) { return $null }
-
-    $leaf = [IO.Path]::GetFileName($datedPaths[0])
-    foreach ($other in $samePath) {
-        $otherName = $other.PSObject.Properties['recycle-name']
-        if ($otherName -and $otherName.Value -is [string] -and
-            [string]::Equals($otherName.Value, $leaf, [StringComparison]::Ordinal)) { return $null }
+    $namedClaims = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $samePath) {
+        $rowName = $row.PSObject.Properties['recycle-name']
+        if ($rowName -and $rowName.Value -is [string]) { $null = $namedClaims.Add($rowName.Value) }
     }
-    return [PSCustomObject]@{ Path = $datedPaths[0] }
+    $legacyRows = @($samePath | Where-Object { -not $_.PSObject.Properties['recycle-name'] })
+    $records = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in $paths) {
+        if ($namedClaims.Contains([IO.Path]::GetFileName($path))) { continue }
+        try {
+            $record = _ReadRecycleBinRecord -RFilePath $path
+        } catch {
+            Write-Warning "ai-trash: could not read Recycle Bin metadata for '$path': $_"
+            return [PSCustomObject]@{ State = 'Unresolved' }
+        }
+        $records.Add([PSCustomObject]@{
+            Path = $path
+            DeletedAt = $record.DeletedAt
+            Claims = @($legacyRows | Where-Object { _MatchesLegacyRecord -Entry $_ -Record $record })
+        })
+    }
+
+    $candidates = @($records | Where-Object { $_.Claims -contains $Entry })
+    if ($candidates.Count -eq 1 -and $candidates[0].Claims.Count -eq 1) {
+        return [PSCustomObject]@{ State = 'Matched'; Path = $candidates[0].Path; DeletedAt = $candidates[0].DeletedAt }
+    }
+
+    # Drop a legacy row only when every remaining item's owner is established.
+    foreach ($record in $records) {
+        if ($record.Claims.Count -ne 1 -or
+            @($records | Where-Object { $_.Claims -contains $record.Claims[0] }).Count -ne 1) {
+            return [PSCustomObject]@{ State = 'Unresolved' }
+        }
+    }
+    return [PSCustomObject]@{ State = 'Gone' }
+}
+
+function _MatchesLegacyRecord {
+    param($Entry, $Record)
+    $recordedAt = [DateTime]::MinValue
+    $utc = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    if (-not [DateTime]::TryParseExact($Entry.'deleted-at', 'yyyy-MM-ddTHH:mm:ssZ',
+        [Globalization.CultureInfo]::InvariantCulture, $utc, [ref]$recordedAt)) { return $false }
+
+    # Older wrappers recorded whole seconds just before asking Windows to recycle.
+    # Count the record's whole seconds as well, so the 60th second is in range.
+    $delay = ($Record.DeletedAt - $recordedAt).TotalSeconds
+    if ($delay -lt 0 -or $delay -ge 61) { return $false }
+
+    $size = [string]$Entry.'original-size'
+    $bytes = 0L
+    return $size -eq '' -or ([long]::TryParse($size, [ref]$bytes) -and $bytes -eq $Record.Size)
+}
+
+function _RecycleBinItemIsOlderThan {
+    param($Item, [DateTime]$Cutoff)
+    try {
+        $deletedAt = $Item.DeletedAt
+        if ($null -eq $deletedAt) { $deletedAt = (_ReadRecycleBinRecord -RFilePath $Item.Path).DeletedAt }
+        return $deletedAt -lt $Cutoff.ToUniversalTime()
+    } catch {
+        Write-Warning "ai-trash: could not read when '$($Item.Path)' was deleted: $_"
+        return $false
+    }
 }
 
 # Lists the $R file of every Recycle Bin item that was deleted from OriginalPath.
@@ -79,12 +117,15 @@ function _RecycleBinPaths {
     }
 }
 
-# Returns when an item was deleted, in UTC, from its $I metadata file.
+# Reads the size and actual UTC deletion time from the item's $I metadata file.
 # $I format: [int64 version][int64 size][int64 FILETIME][int32 pathLen (v2 only)][UTF-16LE path]
-function _DeletedAtUtc {
+function _ReadRecycleBinRecord {
     param([string]$RFilePath)
     $bytes = [System.IO.File]::ReadAllBytes((_GetIFile -RFilePath $RFilePath))
-    return [DateTime]::FromFileTimeUtc([System.BitConverter]::ToInt64($bytes, 16))
+    return [PSCustomObject]@{
+        Size = [System.BitConverter]::ToInt64($bytes, 8)
+        DeletedAt = [DateTime]::FromFileTimeUtc([System.BitConverter]::ToInt64($bytes, 16))
+    }
 }
 
 # Returns the $I metadata file path corresponding to a $R file path.
