@@ -27,6 +27,12 @@ New-Item -ItemType Directory -Force -Path $WorkDir, $TestHome, $ConfDir | Out-Nu
 # Override USERPROFILE so rm_wrapper and ai-trash use our isolated home
 $env:USERPROFILE = $TestHome
 
+$testConfigPath = Join-Path $ConfDir 'config.ps1'
+Copy-Item -LiteralPath "$RepoDir\windows\config.default.ps1" -Destination $testConfigPath
+@'
+$BYPASS_TRASH_PATTERNS = @('\\bypass-no-bin\.txt$')
+'@ | Add-Content -LiteralPath $testConfigPath
+
 # Dot-source the wrapper into this script scope.
 # All $script: variables it sets live here, and Remove-Item overrides this session.
 . "$RepoDir\windows\rm_wrapper.ps1"
@@ -714,16 +720,6 @@ if (Test-Path $fExclB) { _Pass "Exclude: excluded file kept" }
 else { _Fail "Exclude: excluded file was deleted" }
 Microsoft.PowerShell.Management\Remove-Item -LiteralPath $fExclB -Force -ErrorAction SilentlyContinue
 
-_Section "rm_wrapper: _AiTrash-IsBinAvailable — UNC path returns false"
-$uncResult = _AiTrash-IsBinAvailable -Path '\\server\share\file.txt'
-if ($uncResult -eq $false) { _Pass "IsBinAvailable: UNC path returns false" }
-else { _Fail "IsBinAvailable: UNC path returned $uncResult (expected false)" }
-
-_Section "rm_wrapper: _AiTrash-IsBinAvailable — local path returns true"
-$localResult = _AiTrash-IsBinAvailable -Path (Join-Path $WorkDir "local-test.txt")
-if ($localResult -eq $true) { _Pass "IsBinAvailable: local path returns true" }
-else { _Fail "IsBinAvailable: local path returned $localResult (expected true)" }
-
 _Section "rm_wrapper: corrupted manifest.json — ReadManifest returns empty array"
 $backupManifest = $null
 if (Test-Path -LiteralPath $ManifestPath) {
@@ -844,19 +840,131 @@ $unicodeEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $a
 if ($unicodeEntry) { _Pass "unicode: manifest entry created" }
 else { _Fail "unicode: no manifest entry" }
 
-_Section "rm_wrapper: hidden file deletion"
+_Section "rm_wrapper: hidden file can be recovered after an AI delete"
 $fHidden = Join-Path $WorkDir ".hidden-config"
 $absHidden = [System.IO.Path]::GetFullPath($fHidden)
-"hidden" | Set-Content -LiteralPath $fHidden
+'hidden contents' | Set-Content -LiteralPath $fHidden -NoNewline
 (Get-Item -LiteralPath $fHidden -Force).Attributes = 'Hidden'
-Remove-Item -LiteralPath $fHidden -Force
-if (-not (Test-Path -LiteralPath $fHidden)) { _Pass "hidden: hidden file deleted" }
-else { _Fail "hidden: hidden file still exists" }
-# Hidden files may bypass the Recycle Bin path (Get-Item without -Force fails on hidden files),
-# causing a permanent-delete fallback — no manifest entry in that case.
+$visibleWithoutForce = $null -ne (Get-Item -LiteralPath $fHidden -ErrorAction SilentlyContinue)
+$savedHiddenTermProgram = $env:TERM_PROGRAM
+try {
+    $env:TERM_PROGRAM = 'cursor'
+    _SetMode 'selective'
+    $hiddenOutput = Remove-Item -LiteralPath $fHidden -Force -ErrorAction Continue 2>&1 3>&1
+} finally {
+    $env:TERM_PROGRAM = $savedHiddenTermProgram
+    _SetMode 'always'
+}
 $hiddenEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $absHidden }
-if ($hiddenEntry) { _Pass "hidden: manifest entry created (Recycle Bin path)" }
-else { _Pass "hidden: permanent-delete fallback (hidden attr bypassed Get-Item)" }
+$hiddenBinItem = _FindInBin -OriginalPath $absHidden
+if (-not [IO.File]::Exists($fHidden) -and $hiddenEntry -and $hiddenBinItem) {
+    $hiddenRestoreOutput = (_AiTrash @('restore', '.hidden-config')) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($fHidden) -and [IO.File]::ReadAllText($fHidden) -eq 'hidden contents') {
+        _Pass 'hidden: restored original contents from the Recycle Bin'
+    } else { _Fail "hidden: restore failed. Output: $hiddenRestoreOutput" }
+} else {
+    _Fail "hidden: expected a recoverable deletion. Get-Item without Force found it: $visibleWithoutForce. Manifest: $([bool]$hiddenEntry). Bin: $([bool]$hiddenBinItem). Output: $hiddenOutput"
+}
+
+_Section 'rm_wrapper: a volume without a Recycle Bin'
+# A substituted drive can delete files but cannot recycle them. It needs no
+# registry changes or elevated privileges and points only into the test folder.
+$usedDriveNames = (Get-PSDrive -PSProvider FileSystem).Name
+$driveLetter = 90..68 | ForEach-Object { [string][char]$_ } |
+    Where-Object { $_ -notin $usedDriveNames } | Select-Object -First 1
+if (-not $driveLetter) { throw 'No free drive letter for the Recycle Bin test' }
+$substDrive = "${driveLetter}:"
+subst.exe $substDrive $WorkDir
+if ($LASTEXITCODE -ne 0) { throw "Could not create disposable drive $substDrive" }
+
+$savedNoBinTermProgram = $env:TERM_PROGRAM
+$manifestBeforeNoBin = @(_ReadTestManifest)
+try {
+    $env:TERM_PROGRAM = 'cursor'
+    foreach ($mode in @('selective', 'safe', 'always')) {
+        _SetMode $mode
+        $blockedSource = Join-Path $WorkDir "keep-no-bin-$mode.txt"
+        $blockedPath = "$substDrive\keep-no-bin-$mode.txt"
+        'keep these contents' | Set-Content -LiteralPath $blockedSource -NoNewline
+        if (-not (Test-Path -LiteralPath $blockedPath)) { throw "Could not reach test fixture at '$blockedPath'" }
+
+        $blockedOutput = Remove-Item -LiteralPath $blockedPath -ErrorAction Continue 2>&1 3>&1
+        $blockedSucceeded = $?
+        $blockedError = $blockedOutput | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+        $blockedEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -in ($blockedPath, $blockedSource) }
+        $contentsKept = [IO.File]::Exists($blockedSource) -and [IO.File]::ReadAllText($blockedSource) -eq 'keep these contents'
+        if (-not $blockedSucceeded -and "$blockedError" -match 'cannot be sent to the Recycle Bin' -and $contentsKept -and -not $blockedEntry) {
+            _Pass "no bin ($mode AI): refused with an error and kept original contents"
+        } else {
+            _Fail "no bin ($mode AI): expected refusal. Success: $blockedSucceeded. Contents kept: $contentsKept. Manifest: $([bool]$blockedEntry). Output: $blockedOutput"
+        }
+    }
+
+    _SetMode 'selective'
+    $bypassSource = Join-Path $WorkDir 'bypass-no-bin.txt'
+    $bypassPath = "$substDrive\bypass-no-bin.txt"
+    Set-Content -LiteralPath $bypassSource -Value 'explicit bypass'
+    $bypassOutput = Remove-Item -LiteralPath $bypassPath -ErrorAction Continue 2>&1 3>&1
+    $bypassSucceeded = $?
+    $bypassEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -in ($bypassPath, $bypassSource) }
+    if ($bypassSucceeded -and -not [IO.File]::Exists($bypassSource) -and -not $bypassEntry -and -not $bypassOutput) {
+        _Pass 'no bin (AI bypass): matching file permanently deleted'
+    } else { _Fail "no bin (AI bypass): expected a direct delete. Success: $bypassSucceeded. Manifest: $([bool]$bypassEntry). Output: $bypassOutput" }
+
+    _SetMode 'always'
+    $env:TERM_PROGRAM = $null
+    $humanSource = Join-Path $WorkDir 'human-no-bin.txt'
+    $humanPath = "$substDrive\human-no-bin.txt"
+    Set-Content -LiteralPath $humanSource -Value 'human delete'
+    $humanOutput = Remove-Item -LiteralPath $humanPath -ErrorAction Continue 2>&1 3>&1
+    $humanSucceeded = $?
+    $humanWarning = $humanOutput | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }
+    $humanEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -in ($humanPath, $humanSource) }
+    if ($humanSucceeded -and -not [IO.File]::Exists($humanSource) -and -not $humanEntry -and "$humanWarning" -match 'cannot be sent to the Recycle Bin\. Deleting permanently\.') {
+        _Pass 'no bin (human): warned and permanently deleted the file'
+    } else { _Fail "no bin (human): expected a warning and deletion. Success: $humanSucceeded. Manifest: $([bool]$humanEntry). Output: $humanOutput" }
+} finally {
+    $env:TERM_PROGRAM = $savedNoBinTermProgram
+    _SetMode 'always'
+    # Keep any stale entries from a failed assertion out of subsequent CLI tests.
+    _AiTrash-WriteManifest -Entries $manifestBeforeNoBin
+    subst.exe $substDrive /d
+    if ($LASTEXITCODE -ne 0) { _Fail "could not remove disposable drive $substDrive" }
+}
+
+_Section 'rm_wrapper: an AI delete exceeds the Recycle Bin size limit'
+$oversizedPath = Join-Path $WorkDir 'oversized-sparse.txt'
+Set-Content -LiteralPath $oversizedPath -Value 'oversized fixture' -NoNewline
+$savedOversizedTermProgram = $env:TERM_PROGRAM
+try {
+    $sparseSetup = fsutil.exe sparse setflag $oversizedPath 2>&1
+    if ($LASTEXITCODE -eq 0 -and ([IO.File]::GetAttributes($oversizedPath) -band [IO.FileAttributes]::SparseFile)) {
+        # Stretch a sparse file past the size of the whole volume without allocating that space.
+        $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($oversizedPath))
+        $oversizedLength = $volume.TotalSize + 1MB
+        $file = [IO.File]::OpenWrite($oversizedPath)
+        try { $file.SetLength($oversizedLength) } finally { $file.Dispose() }
+
+        $env:TERM_PROGRAM = 'cursor'
+        $oversizedOutput = Remove-Item -LiteralPath $oversizedPath -ErrorAction Continue 2>&1 3>&1
+        $oversizedSucceeded = $?
+        $oversizedError = $oversizedOutput | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+        $oversizedEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $oversizedPath }
+        $oversizedKept = [IO.File]::Exists($oversizedPath) -and (Get-Item -LiteralPath $oversizedPath).Length -eq $oversizedLength
+        if (-not $oversizedSucceeded -and "$oversizedError" -match 'cannot be sent to the Recycle Bin' -and $oversizedKept -and -not $oversizedEntry) {
+            _Pass 'oversized: refused with an error and kept the sparse file'
+        } else {
+            _Fail "oversized: expected refusal. Success: $oversizedSucceeded. File kept: $oversizedKept. Output: $oversizedOutput"
+        }
+    } elseif ($env:GITHUB_ACTIONS -eq 'true') {
+        _Fail "oversized: could not initialize sparse test file: $sparseSetup"
+    } else {
+        _Skip "oversized: sparse test file unavailable: $sparseSetup"
+    }
+} finally {
+    $env:TERM_PROGRAM = $savedOversizedTermProgram
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $oversizedPath -Force -ErrorAction SilentlyContinue
+}
 
 _Section "rm_wrapper: read-only file with -Force"
 $fReadOnly = Join-Path $WorkDir "readonly-test.txt"
@@ -975,21 +1083,6 @@ else { _Fail "cleanup recent: entry not found before cleanup" }
 $postNewEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $absCleanupNew }
 if ($postNewEntry) { _Pass "cleanup recent: recent entry preserved after cleanup" }
 else { _Fail "cleanup recent: recent entry was incorrectly purged" }
-
-_Section "rm_wrapper: _AiTrash-ConfirmInRecycleBin — returns true for recently trashed file"
-$fConfirmBin = Join-Path $WorkDir "confirm-bin.txt"
-$absConfirmBin = [System.IO.Path]::GetFullPath($fConfirmBin)
-"confirm" | Set-Content $fConfirmBin
-Remove-Item -LiteralPath $fConfirmBin
-$confirmResult = _AiTrash-ConfirmInRecycleBin -OriginalPath $absConfirmBin
-if ($confirmResult -eq $true) { _Pass "ConfirmInRecycleBin: returns true for trashed file" }
-else { _Fail "ConfirmInRecycleBin: returned $confirmResult (expected true)" }
-
-_Section "rm_wrapper: _AiTrash-ConfirmInRecycleBin — returns false for non-existent file"
-$absNeverTrashed = [System.IO.Path]::GetFullPath((Join-Path $WorkDir "never-trashed-xyzzy.txt"))
-$confirmFalse = _AiTrash-ConfirmInRecycleBin -OriginalPath $absNeverTrashed
-if ($confirmFalse -eq $false) { _Pass "ConfirmInRecycleBin: returns false for non-trashed file" }
-else { _Fail "ConfirmInRecycleBin: returned $confirmFalse (expected false)" }
 
 _Section "rm_wrapper: _AiTrash-IsAiProcess — detects TERM_PROGRAM=cursor"
 $savedTP = $env:TERM_PROGRAM

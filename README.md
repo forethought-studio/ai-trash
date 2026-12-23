@@ -17,7 +17,7 @@ AI coding agents delete the wrong file more often than you'd expect. By the time
 - **macOS**: files on the boot volume go directly to `~/.Trash/` via `FSMoveObjectToTrashSync` (CoreServices), so Finder's **Put Back** works out of the box. They are tagged with `com.ai-trash.*` extended attributes so `ai-trash list/restore/empty` can identify them. Files on external drives use `<volume>/.Trashes/<uid>/ai-trash/`.
 - **Linux**: files go to `~/.local/share/Trash/ai-trash/`; other volumes use `<mountpoint>/.Trash-<uid>/ai-trash/`.
 - **If the trash can't be used** (for example, a drive where ai-trash can't create its trash folder), an AI tool's delete is refused with an error and the file stays where it is. `git clean`, `checkout`, `restore` and `reset --hard` are refused the same way. To let AI tools delete there anyway, add the location to `BYPASS_TRASH_PATTERNS`. In `safe` mode, your own `rm` still deletes the file permanently, with a warning.
-- **Windows**: a PowerShell `Remove-Item` function is dot-sourced from `$PROFILE` and routes deleted files to the **Windows Recycle Bin** via `Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile`. A JSON manifest at `%USERPROFILE%\.config\ai-trash\manifest.json` tracks each deletion so `ai-trash list/restore/empty` can find and recover items. Explorer's native "Restore" also works, since the files are in the real Recycle Bin.
+- **Windows** uses a PowerShell `Remove-Item` function loaded from `$PROFILE` to move files to the **Windows Recycle Bin**. If the bin cannot take an item, an AI delete reports an error and leaves it in place. In `safe` and `always` modes, a person's own delete still warns and deletes permanently in that case. The manifest at `%USERPROFILE%\.config\ai-trash\manifest.json` tracks recycled items for `ai-trash list/restore/empty`. You can also restore them in Explorer.
 - Each trashed item keeps its original filename. Name collisions are handled Finder-style: `file (2).txt`, `file (3).txt`.
 - Metadata is stored as extended attributes on the file itself: original path, deletion time (UTC), who deleted it, and original size.
 - AI-originated `find -delete`, destructive `git` commands, and local `rsync --delete` are also protected. Rsync protection uses rsync backups, so destination files that are deleted or replaced by the sync can be restored.
@@ -176,6 +176,8 @@ The shipped list lives in `ai-trash-lib.sh`, not in your config file, so upgradi
 | `USE_BUILTIN_BYPASS_PATTERNS=false` | Ignore the shipped list entirely. With no additions of your own, nothing is ever permanently deleted. |
 
 Patterns are extended regular expressions matched against the operand's absolute path.
+
+On Windows, set `$BYPASS_TRASH_PATTERNS` in `%USERPROFILE%\.config\ai-trash\config.ps1` to an array of PowerShell regular expressions matched against absolute Windows paths. The array starts empty. For example, `@('^C:\\build\\scratch\\')` allows permanent deletes under `C:\build\scratch\`.
 
 
 ## Uninstall

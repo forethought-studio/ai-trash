@@ -21,19 +21,24 @@
 #
 #   safe                 — AI calls go to ai-trash (with full metadata).
 #                          Non-AI calls move items to the Windows Recycle Bin
-#                          via Shell.Application instead of permanently
-#                          deleting them. Nothing typed at a terminal ever
-#                          vanishes silently. Items from non-AI deletions
-#                          won't appear in `ai-trash list` but are
-#                          recoverable via the Recycle Bin.
-#                          Best for: anyone who wants a complete safety net
-#                          without polluting ai-trash with their own deletions.
+#                          and ai-trash tracks those deletions too. If the bin
+#                          cannot take an item, an AI call reports an error and
+#                          keeps the item. A non-AI call warns and deletes permanently.
 #
 $MODE = 'selective'
 # $MODE = 'safe'
 
 
-# AI ENVIRONMENT VARIABLES  (selective mode only)
+# BYPASS PATHS
+# ------------
+# PowerShell regular expressions matched against absolute Windows file paths.
+# A matching path is deleted permanently without using the Recycle Bin.
+# Use double backslashes to match a literal backslash in a path.
+# $BYPASS_TRASH_PATTERNS = @('^C:\\path\\to\\disposable\\')
+$BYPASS_TRASH_PATTERNS = @()
+
+
+# AI ENVIRONMENT VARIABLES
 # ------------------------------------------------
 # Checked before any process lookup — zero performance overhead.
 # Format: "VAR_NAME=value"  (exact match on the value)
@@ -52,7 +57,7 @@ $AI_ENV_VARS = @(
 )
 
 
-# AI PROCESS NAMES  (selective mode only)
+# AI PROCESS NAMES
 # ----------------------------------------
 # Matched against the executable name (without extension) at every level of
 # the process tree, walking all the way up to PID 0/1.
@@ -72,7 +77,7 @@ $AI_PROCESSES = @(
 )
 
 
-# AI PROCESS ARGS  (selective mode only)
+# AI PROCESS ARGS
 # ----------------------------------------
 # Substring-matched against the full command line at every level of the
 # process tree. Use this for tools that run inside node, python, etc., where
