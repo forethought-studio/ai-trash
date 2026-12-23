@@ -21,7 +21,7 @@ if [[ "$#" -ne 0 && ( "$#" -ne 2 || "${1:-}" != --case ) ]]; then
   exit 2
 fi
 CASE_FILTER="${2:-}"
-WORK="$(mktemp -d "${TMPDIR:-/private/tmp}/git-recovery.XXXXXX")" || exit 1
+WORK="$(mktemp -d "${TMPDIR:-$HOME}/git-recovery.XXXXXX")" || exit 1
 CLEANUP_WORK_CMD="$(printf '/bin/rm -rf -- %q' "$WORK")"
 FAILURES=0
 CASES=0

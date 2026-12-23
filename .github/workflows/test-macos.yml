@@ -56,14 +56,19 @@ jobs:
       - name: Run rsync contract tests
         run: python3 test_rsync.py
       - name: Run test suite
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test.sh
       - name: Run Git recovery contract tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-git-recovery.sh
       - name: Run cleanup LaunchAgent tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-cleanup-agent.sh
       - name: Run trash move and refusal tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-trash-move.sh
       - name: Run installer tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: python3 test_install.py
 
   test-linux:
@@ -75,10 +80,14 @@ jobs:
       - name: Run rsync contract tests
         run: python3 test_rsync.py
       - name: Run test suite
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test.sh
       - name: Run Git recovery contract tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-git-recovery.sh
       - name: Run cleanup LaunchAgent tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-cleanup-agent.sh
       - name: Run trash move and refusal tests
+        if: ${{ !cancelled() }}   # one run reports every failure
         run: bash test-trash-move.sh

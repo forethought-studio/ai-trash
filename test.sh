@@ -105,6 +105,18 @@ else
   _TIMEOUT=_timeout_fallback
 fi
 
+# ─── Compiled stand-in for a "real" binary ──────────────────────────────
+# The resolver skips every #! script, so a stand-in for the real git or rsync has
+# to be compiled. Neither a copy of nor a link to /bin/echo works everywhere:
+# Apple Silicon kills a copied system binary, and Ubuntu 26.04's echo is one
+# program with many names that refuses to run under a name it does not know.
+# It prints its arguments, separated by spaces, and exits 0.
+_ECHO_BIN="$WORK_DIR/print-args"
+printf '%s\n' '#include <stdio.h>' \
+  'int main(int n, char **v) { for (int i = 1; i < n; i++) printf("%s%s", i > 1 ? " " : "", v[i]); return puts("") < 0; }' \
+  > "$_ECHO_BIN.c"
+cc -o "$_ECHO_BIN" "$_ECHO_BIN.c"
+
 # ─── Trash inspection helpers ──────────────────────────────────────────
 # Never list a trash directory with a bare `ls` in an assertion. Two entries
 # are easy to get wrong in opposite directions, and each one silently inverts
@@ -1810,13 +1822,7 @@ _rel_bin="$WORK_DIR/relsym/bin"
 _rel_cellar="$WORK_DIR/relsym/Cellar"
 mkdir -p "$_rel_bin" "$_rel_cellar"
 # A Mach-O binary stand-in (not a #! script) for the resolved "real git".
-# Symlink to /bin/echo rather than COPYING it: on Apple Silicon macOS the
-# kernel SIGKILLs a copied system binary because the code signature does not
-# validate at the new path (exit 137). The wrapper still reads the magic
-# bytes and exec's correctly, but the killed stand-in's bash job-control
-# notice ("Killed: 9") would pollute the captured stderr below and fail the
-# assertion. A symlink exec's the real, validly-signed /bin/echo (exit 0).
-ln -sf /bin/echo "$_rel_cellar/git"
+ln -sf "$_ECHO_BIN" "$_rel_cellar/git"
 ( cd "$_rel_bin" && ln -sf "../Cellar/git" git )   # relative symlink, Homebrew-style
 # Capture stderr to a file (no command substitution, '|| true' so a non-zero or
 # signalled wrapper exit can never abort the suite under set -e). We assert only
@@ -2384,7 +2390,7 @@ _section "lib: _ait_resolve_real runs the Homebrew binary a wrapper link displac
 _keg_root="$WORK_DIR/keg-prefix"
 mkdir -p "$_keg_root/bin" "$_keg_root/opt/git/bin" "$_keg_root/nokeg/bin"
 ln -sf "$REPO_DIR/git_wrapper.sh" "$_keg_root/bin/git"
-ln -sf /bin/echo "$_keg_root/opt/git/bin/git"   # compiled stand-in, not a #! script
+ln -sf "$_ECHO_BIN" "$_keg_root/opt/git/bin/git"   # compiled stand-in, not a #! script
 ln -sf "$REPO_DIR/git_wrapper.sh" "$_keg_root/nokeg/bin/git"
 _keg_resolve() {
   env PATH="$1:/usr/bin:/bin" bash -c 'source "$1"/ai-trash-lib.sh; _ait_resolve_real git' _ "$REPO_DIR" 2>"$WORK_DIR/keg-resolve.err"
@@ -2815,14 +2821,12 @@ if command -v rsync >/dev/null 2>&1; then
 
   _section "rsync_wrapper: remote destination passes through unchanged"
   # The "real rsync" stand-in must be a genuine BINARY now that _ait_resolve_real
-  # skips any #! script by magic byte. /bin/echo accepts arbitrary args and prints
-  # them, so capturing its stdout reveals exactly the final arg list the wrapper
-  # passed through -- letting us assert no --backup-dir was injected for a remote
-  # destination. (BSD /bin/echo only treats a leading -n specially; -a/--delete/
-  # --backup-dir all print literally.)
+  # skips any #! script by magic byte. It prints its arguments, so its stdout is
+  # exactly the final argument list the wrapper passed through, which lets us
+  # assert no --backup-dir was injected for a remote destination.
   fake_rsync_dir="$WORK_DIR/fake-rsync"
   mkdir -p "$fake_rsync_dir"
-  ln -sf /bin/echo "$fake_rsync_dir/rsync"
+  ln -sf "$_ECHO_BIN" "$fake_rsync_dir/rsync"
   HOME="$TEST_HOME" XDG_CONFIG_HOME="" TERM_PROGRAM=cursor \
     PATH="$fake_rsync_dir:$PATH" bash "$RSYNC_LINK" -a --delete "$WORK_DIR/" "host:/remote/path" \
     > "$WORK_DIR/fake-rsync.log" 2>/dev/null || true
