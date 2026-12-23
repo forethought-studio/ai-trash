@@ -8,6 +8,7 @@ on:
       - 'ai-trash-move.c'
       - 'scripts/build-mover.sh'
       - 'test-trash-move.sh'
+      - 'test-xattr-tagging.sh'
       - 'git_wrapper.sh'
       - 'find_wrapper.sh'
       - 'rsync_wrapper.sh'
@@ -30,6 +31,7 @@ on:
       - 'ai-trash-move.c'
       - 'scripts/build-mover.sh'
       - 'test-trash-move.sh'
+      - 'test-xattr-tagging.sh'
       - 'git_wrapper.sh'
       - 'find_wrapper.sh'
       - 'rsync_wrapper.sh'
@@ -70,6 +72,9 @@ jobs:
       - name: Run installer tests
         if: ${{ !cancelled() }}   # one run reports every failure
         run: python3 test_install.py
+      - name: Run trash label tests
+        if: ${{ !cancelled() }}   # one run reports every failure
+        run: bash test-xattr-tagging.sh
 
   test-linux:
     runs-on: ubuntu-latest

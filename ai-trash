@@ -42,13 +42,16 @@ Commands:
 EOF
 }
 
+# Sets SIZE_TEXT rather than printing, so `list` needs no subshell per item.
 _fmt_size() {
-  local bytes="$1"
-  if   (( bytes >= 1073741824 )); then printf "%.1fG" "$(echo "scale=1; $bytes/1073741824" | bc)"
-  elif (( bytes >= 1048576 ));    then printf "%.1fM" "$(echo "scale=1; $bytes/1048576" | bc)"
-  elif (( bytes >= 1024 ));       then printf "%.1fK" "$(echo "scale=1; $bytes/1024" | bc)"
-  else printf "%dB" "$bytes"
+  local bytes="$1" unit suffix
+  if   (( bytes >= 1073741824 )); then unit=1073741824 suffix=G
+  elif (( bytes >= 1048576 ));    then unit=1048576    suffix=M
+  elif (( bytes >= 1024 ));       then unit=1024       suffix=K
+  else SIZE_TEXT="${bytes}B"; return
   fi
+  local tenths=$(( bytes * 10 / unit ))
+  SIZE_TEXT="$(( tenths / 10 )).$(( tenths % 10 ))$suffix"
 }
 
 _xattr() {
@@ -69,12 +72,11 @@ _xattr() {
 _each_ai_trash_item() {
   local mtime_arg="${1:-}"
   if [[ "$PLATFORM" == "Darwin" ]]; then
-    # macOS: scan ~/.Trash/ and yield only items tagged with our xattr
-    while IFS= read -r -d '' item; do
-      "$AI_TRASH_XATTR" -s -p com.ai-trash.original-path "$item" >/dev/null 2>&1 \
-        && printf '%s\0' "$item"
-    done < <(find "$TRASH_DIR" -maxdepth 1 -mindepth 1 \
-               ${mtime_arg:+-mtime +"$mtime_arg"} -print0 2>/dev/null)
+    # find matches our label itself; asking xattr about each item took a third
+    # of a second per item on a busy Mac. Only Apple's find has -xattrname.
+    /usr/bin/find "$TRASH_DIR" -maxdepth 1 -mindepth 1 \
+      ${mtime_arg:+-mtime +"$mtime_arg"} \
+      -xattrname com.ai-trash.original-path -print0 2>/dev/null
   else
     # Linux: all items in ~/.local/share/Trash/ai-trash/ are ours, EXCEPT the
     # ".<name>.ai-trash" sidecars, which are metadata about an item rather than
@@ -84,6 +86,105 @@ _each_ai_trash_item() {
       ! -name '.*.ai-trash' \
       ${mtime_arg:+-mtime +"$mtime_arg"} -print0 2>/dev/null
   fi
+}
+
+# ─── Labels of many items at once ─────────────────────────────────────
+# Reads NUL-terminated items on stdin and writes six NUL-terminated fields for
+# each, in the same order: item, original-path, deleted-at, deleted-by,
+# deleted-by-process, original-size. A missing label is an empty field.
+# Starting a program for every label of every item made `list` take minutes, so
+# macOS uses the compiled ai-trash-move, or without it runs xattr once per label
+# per batch (slower, because xattr opens each file). Linux reads each sidecar.
+_ITEM_LABELS=(original-path deleted-at deleted-by deleted-by-process original-size)
+_LABEL_BATCH=500   # items per xattr call; full paths stay well under ARG_MAX
+
+_with_labels() {
+  if [[ "$PLATFORM" == "Darwin" && -x "$AI_TRASH_MOVE" ]]; then
+    "$AI_TRASH_MOVE" --labels "${_ITEM_LABELS[@]}"
+    return
+  fi
+  local item
+  local -a batch=()
+  while IFS= read -r -d '' item; do
+    batch+=("$item")
+    if (( ${#batch[@]} == _LABEL_BATCH )); then
+      _print_labels "${batch[@]}"
+      batch=()
+    fi
+  done
+  (( ${#batch[@]} == 0 )) || _print_labels "${batch[@]}"
+}
+
+# values[] holds the batch's labels item by item: slot = item index * 5 + label.
+_print_labels() {
+  local width=${#_ITEM_LABELS[@]} label i
+  local -a values=()
+  for (( i = 0; i < $# * width; i++ )); do values[i]=""; done
+
+  if [[ "$PLATFORM" == "Darwin" ]]; then
+    for (( label = 0; label < width; label++ )); do _read_xattr_label "$label" "$@"; done
+  else
+    _read_sidecar_labels "$@"
+  fi
+
+  i=0
+  local item
+  for item in "$@"; do
+    printf '%s\0' "$item" "${values[@]:i:width}"
+    i=$(( i + width ))
+  done
+}
+
+# Fills one label for the whole batch from xattr's "<item>: <value>" lines, which
+# come in argument order and leave out items without the label. A line that starts
+# no later item continues the previous value (a path with a line break in it).
+_read_xattr_label() {
+  local label="$1" name="com.ai-trash.${_ITEM_LABELS[$1]}"; shift
+  local width=${#_ITEM_LABELS[@]} next=0 slot=-1 line i=0 item
+  local -a items=() slots=()
+  for item in "$@"; do
+    if [[ "$item" == *$'\n'* ]]; then
+      # Its own output lines could not be told apart, so it is asked alone.
+      values[i * width + label]=$(_xattr "$name" "$item")
+    else
+      items+=("$item"); slots+=($(( i * width + label )))
+    fi
+    i=$(( i + 1 ))
+  done
+  # /dev/null has no labels; it is there because xattr leaves the "<item>: "
+  # prefix off when it is given a single file.
+  while IFS= read -r line; do
+    for (( i = next; i < ${#items[@]}; i++ )); do
+      [[ "$line" == "${items[i]}: "* ]] && break
+    done
+    if (( i < ${#items[@]} )); then
+      slot=${slots[i]}; next=$(( i + 1 ))
+      values[slot]="${line#"${items[i]}: "}"
+    elif (( slot >= 0 )); then
+      values[slot]+=$'\n'"$line"
+    fi
+  done < <("$AI_TRASH_XATTR" -s -p "$name" /dev/null "${items[@]}" 2>/dev/null)
+}
+
+_read_sidecar_labels() {
+  local width=${#_ITEM_LABELS[@]} base=0 item line label
+  for item in "$@"; do
+    if [[ -f "$(_meta_path "$item")" ]]; then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        for (( label = 0; label < width; label++ )); do
+          [[ "${line%%=*}" == "${_ITEM_LABELS[label]}" ]] && values[base + label]="${line#*=}"
+        done
+      done < "$(_meta_path "$item")"
+    fi
+    base=$(( base + width ))
+  done
+}
+
+# Reads the next item written by _with_labels into item and its label variables.
+_next_item() {
+  IFS= read -r -d '' item && IFS= read -r -d '' orig_path &&
+    IFS= read -r -d '' deleted_at && IFS= read -r -d '' deleted_by &&
+    IFS= read -r -d '' deleted_proc && IFS= read -r -d '' raw_size
 }
 
 # ─── list ──────────────────────────────────────────────────────────────
@@ -108,17 +209,15 @@ cmd_list() {
     "-----" "----------" "$(printf '%.0s-' {1..30})"
 
   local count=0
-  while IFS= read -r -d '' item; do
-    local name orig_path deleted_at deleted_by size_str raw_size
-    name=$(basename "$item")
-    orig_path=$(_xattr com.ai-trash.original-path "$item")
-    deleted_at=$(_xattr com.ai-trash.deleted-at   "$item" | sed 's/T/ /; s/Z//')
-    deleted_by=$(_xattr com.ai-trash.deleted-by         "$item")
-    deleted_proc=$(_xattr com.ai-trash.deleted-by-process "$item")
-    raw_size=$(_xattr   com.ai-trash.original-size "$item")
+  local item orig_path deleted_at deleted_by deleted_proc raw_size name size_str
+  while _next_item; do
+    name="${item##*/}"
+    deleted_at="${deleted_at/T/ }"
+    deleted_at="${deleted_at/Z/}"
 
     if [[ -n "$raw_size" ]]; then
-      size_str=$(_fmt_size "$raw_size")
+      _fmt_size "$raw_size"
+      size_str="$SIZE_TEXT"
     elif [[ -d "$item" ]]; then
       size_str="dir"
     else
@@ -138,7 +237,7 @@ cmd_list() {
     printf "%-36s  %-20s  %-5s  %-10s  %s\n" \
       "$name" "$deleted_at" "$size_str" "$deleted_by" "$orig_path"
     count=$((count + 1))
-  done < <(_each_ai_trash_item | sort -z)
+  done < <(_each_ai_trash_item | sort -z | _with_labels)
 
   echo ""
   echo "$count item(s) in AI trash"
@@ -276,11 +375,9 @@ cmd_status() {
   local count=0 total_bytes=0
   local oldest_time="" oldest_name="" newest_time="" newest_name=""
 
-  while IFS= read -r -d '' item; do
-    local name raw_size deleted_at
-    name=$(basename "$item")
-    raw_size=$(_xattr com.ai-trash.original-size "$item")
-    deleted_at=$(_xattr com.ai-trash.deleted-at "$item")
+  local item orig_path deleted_at deleted_by deleted_proc raw_size name
+  while _next_item; do
+    name="${item##*/}"
 
     [[ -n "$raw_size" && "$raw_size" =~ ^[0-9]+$ ]] && total_bytes=$(( total_bytes + raw_size ))
 
@@ -293,10 +390,10 @@ cmd_status() {
       fi
     fi
     count=$(( count + 1 ))
-  done < <(_each_ai_trash_item)
+  done < <(_each_ai_trash_item | _with_labels)
 
   printf "Items:    %s\n" "$count"
-  [[ $total_bytes -gt 0 ]] && printf "Size:     %s\n" "$(_fmt_size "$total_bytes")"
+  [[ $total_bytes -gt 0 ]] && _fmt_size "$total_bytes" && printf "Size:     %s\n" "$SIZE_TEXT"
   [[ -n "$oldest_name" ]] && printf "Oldest:   %s (%s)\n" "$oldest_name" "${oldest_time%T*}"
   [[ -n "$newest_name" ]] && printf "Newest:   %s (%s)\n" "$newest_name" "${newest_time%T*}"
   printf "Location: %s\n" "$TRASH_DIR"
@@ -322,10 +419,8 @@ cmd_suggest() {
   trap '/bin/rm -f "$tmp_data"' RETURN
 
   local total_items=0
-  while IFS= read -r -d '' item; do
-    local orig_path raw_size
-    orig_path=$(_xattr com.ai-trash.original-path "$item")
-    raw_size=$(_xattr com.ai-trash.original-size "$item")
+  local item orig_path deleted_at deleted_by deleted_proc raw_size
+  while _next_item; do
     [[ -z "$orig_path" ]] && continue
     [[ -z "$raw_size" || ! "$raw_size" =~ ^[0-9]+$ ]] && raw_size=0
 
@@ -335,7 +430,7 @@ cmd_suggest() {
 
     total_items=$(( total_items + 1 ))
     printf '%s\t%s\n' "$orig_path" "$raw_size" >> "$tmp_data"
-  done < <(_each_ai_trash_item)
+  done < <(_each_ai_trash_item | _with_labels)
 
   if [[ "$total_items" -eq 0 ]]; then
     echo "Analyzed 0 items in AI trash — no bypass pattern suggestions."
@@ -407,7 +502,7 @@ cmd_suggest() {
 
     has_suggestions=true
     local size_str
-    size_str=$(_fmt_size "$total_sz")
+    _fmt_size "$total_sz"; size_str="$SIZE_TEXT"
 
     # Determine if this is a Strategy 1 (broad) or Strategy 2 (specific) key.
     # Strategy 2 keys contain a "/" after the component name.

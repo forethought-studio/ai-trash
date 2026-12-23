@@ -155,6 +155,86 @@ else
   _fail "readable trash control: list exit $rc '$out', cleanup exit $crc '$cout'"
 fi
 
+# ── 5. Reading the trash must not start a program per item ──
+# With 810 items on a busy Mac, `list` started xattr about six times per item and
+# was still running after two minutes. The tool is started per batch, whatever
+# the item count, and batching must still give each item its own labels.
+BULK_HOME="$WORK_DIR/bulk-home"
+bulk_trash="$BULK_HOME/.Trash"
+mkdir -p "$bulk_trash"
+_tag_bulk() { # <item name> <size, or empty for none>
+  local item="$bulk_trash/$1"
+  /usr/bin/xattr -s -w com.ai-trash.original-path "/orig/$1" "$item"
+  /usr/bin/xattr -s -w com.ai-trash.deleted-at "2026-01-02T03:04:05Z" "$item"
+  /usr/bin/xattr -s -w com.ai-trash.deleted-by "tester" "$item"
+  [[ -z "$2" ]] || /usr/bin/xattr -s -w com.ai-trash.original-size "$2" "$item"
+}
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  : > "$bulk_trash/plain-$i"
+  _tag_bulk "plain-$i" "$((10#$i * 1000))"
+done
+two_lines="two"$'\n'"lines"
+: > "$bulk_trash/colon: name"
+: > "$bulk_trash/no-size"
+: > "$bulk_trash/$two_lines"
+: > "$bulk_trash/unlabelled"
+ln -s /nowhere "$bulk_trash/dangling-link"
+_tag_bulk "colon: name" 1536
+_tag_bulk "no-size" ""
+_tag_bulk "$two_lines" 9
+_tag_bulk "dangling-link" 7
+
+xattr_calls="$WORK_DIR/xattr-calls"
+counting_xattr="$WORK_DIR/counting-xattr"
+printf '#!/bin/bash\necho call >> "%s"\nexec /usr/bin/xattr "$@"\n' "$xattr_calls" > "$counting_xattr"
+chmod +x "$counting_xattr"
+_bulk_cli() { # <reader program> <ai-trash arguments>
+  local reader="$1"; shift
+  : > "$xattr_calls"
+  HOME="$BULK_HOME" XDG_CONFIG_HOME="" AI_TRASH_XATTR="$counting_xattr" \
+    AI_TRASH_MOVE="$reader" bash "$REPO_DIR/ai-trash" "$@" 2>&1
+}
+_check_bulk() { # <label> <reader program> <fewest xattr starts> <most>
+  local label="$1" reader="$2" fewest="$3" most="$4" sub calls bulk_out want
+  for sub in list status suggest; do
+    bulk_out=$(_bulk_cli "$reader" "$sub") \
+      || _fail "$label reader: ai-trash $sub exited non-zero: $bulk_out"
+    calls=$(wc -l < "$xattr_calls" | tr -d ' ')
+    if (( calls >= fewest && calls <= most )); then
+      _pass "$label reader: ai-trash $sub started xattr $calls time(s) for 16 items"
+    else
+      _fail "$label reader: ai-trash $sub started xattr $calls times for 16 items; want $fewest to $most"
+    fi
+  done
+  bulk_out=$(_bulk_cli "$reader" list | tr -s ' ')
+  for want in \
+    "plain-01 2026-01-02 03:04:05 1000B tester /orig/plain-01" \
+    "plain-12 2026-01-02 03:04:05 11.7K tester /orig/plain-12" \
+    "colon: name 2026-01-02 03:04:05 1.5K tester /orig/colon: name" \
+    "no-size 2026-01-02 03:04:05 - tester /orig/no-size" \
+    "dangling-link 2026-01-02 03:04:05 7B tester /orig/dangling-link" \
+    "lines 2026-01-02 03:04:05 9B tester /orig/two" \
+    "16 item(s) in AI trash"; do
+    if grep -Fxq -- "$want" <<<"$bulk_out"; then
+      _pass "$label reader: list shows '$want'"
+    else
+      _fail "$label reader: list lacks '$want'; output: $bulk_out"
+    fi
+  done
+  if grep -Fq "unlabelled" <<<"$bulk_out"; then
+    _fail "$label reader: list shows an item ai-trash did not put there"
+  else
+    _pass "$label reader: list leaves out items without our label"
+  fi
+}
+if bash "$REPO_DIR/scripts/build-mover.sh" "$WORK_DIR/ai-trash-move"; then
+  _check_bulk compiled "$WORK_DIR/ai-trash-move" 0 0
+else
+  _fail "ai-trash-move does not compile"
+fi
+# Five labels in one batch, plus five for the one name with a line break.
+_check_bulk xattr "$WORK_DIR/not-installed" 1 10
+
 if (( FAILURES > 0 )); then
   printf '%d xattr tagging test(s) failed\n' "$FAILURES"
   exit 1
