@@ -1,8 +1,8 @@
 class AiTrash < Formula
   desc "Transparent rm/rmdir replacement that routes files to a recoverable trash"
   homepage "https://github.com/forethought-studio/ai-trash"
-  url "https://github.com/forethought-studio/ai-trash/archive/refs/tags/v1.6.26.tar.gz"
-  sha256 "fd7ed76d28d7ffa9490390c7b535340544806a850730d81c39cc185d1df0ec19"
+  url "https://github.com/forethought-studio/ai-trash/archive/refs/tags/v1.6.28.tar.gz"
+  sha256 "6172c88b763524776bc3f8d19b574be97de6a921db045a3dde4edd1ab010d25b"
   license "MIT"
 
   # macOS only — relies on xattr, launchctl, and macOS Trash conventions
@@ -10,6 +10,8 @@ class AiTrash < Formula
 
   def install
     bin.install "ai-trash-lib.sh"
+    system "bash", "scripts/build-mover.sh", "ai-trash-move"
+    bin.install "ai-trash-move"
     bin.install "rm_wrapper.sh"
     bin.install "git_wrapper.sh"
     bin.install "find_wrapper.sh"
