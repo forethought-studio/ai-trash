@@ -219,6 +219,21 @@ if (Test-Path $fa) {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath $fa -Force -ErrorAction SilentlyContinue
 } else { _Fail "collision restore: file not restored. Output: $out" }
 
+_Section "restore: same path deleted four times comes back newest first"
+# Four copies, so a lookup that ignores deletion times cannot pass by luck.
+$fv = Join-Path $WorkDir "versions.txt"
+foreach ($v in 1..4) {
+    "v$v" | Set-Content $fv; Remove-Item -LiteralPath $fv
+    Start-Sleep -Seconds 2   # distinct second-precision deleted-at timestamps
+}
+$order = foreach ($v in 1..4) {
+    $null = _AiTrash @('restore', 'versions.txt')
+    if (Test-Path $fv) { (Get-Content $fv -Raw).Trim(); Microsoft.PowerShell.Management\Remove-Item -LiteralPath $fv -Force }
+    else { 'missing' }
+}
+if (($order -join ' ') -eq 'v4 v3 v2 v1') { _Pass "restore versions: newest first" }
+else { _Fail "restore versions: expected 'v4 v3 v2 v1', got '$($order -join ' ')'" }
+
 _Section "rm_wrapper: missing file with -Force — no error"
 try {
     Remove-Item -LiteralPath (Join-Path $WorkDir "does-not-exist.txt") -Force

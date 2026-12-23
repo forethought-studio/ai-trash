@@ -13,6 +13,7 @@ on:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
@@ -22,6 +23,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # Deletion times are stored in UTC. A UTC machine cannot show a mix-up with local time.
+      - name: Use a time zone west of UTC
+        run: tzutil /s "Pacific Standard Time"
 
       - name: Run Windows test suite
         run: windows/test.ps1

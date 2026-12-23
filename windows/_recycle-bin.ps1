@@ -3,73 +3,64 @@
 # Dot-sourced by ai-trash.ps1 and ai-trash-cleanup.ps1.
 # DO NOT dot-source from a PowerShell profile — use rm_wrapper.ps1 for that.
 
-# Finds a Recycle Bin item whose stored original path matches OriginalPath.
-# When DeletedAt is provided, returns the item whose deletion time is closest
-# to it, disambiguating multiple deletions of the same path.
-# Returns a COM FolderItem (interactive) or [PSCustomObject]@{ Path = $rPath }
-# ($RECYCLE.BIN fallback), or $null if not found.
+# Finds the Recycle Bin item whose stored original path matches OriginalPath.
+# When DeletedAt is provided and the same path was deleted more than once, returns
+# the copy whose deletion time is closest to it.
+# Returns [PSCustomObject]@{ Path = <$R file> }, or $null if not found.
 function _FindInRecycleBin {
     param([string]$OriginalPath, [string]$DeletedAt = '')
-    # Try COM Shell.Application first (works in interactive sessions).
+    $paths = @(_RecycleBinPaths -OriginalPath $OriginalPath)
+    if ($paths.Count -eq 0) { return $null }
+
+    $wanted = [DateTimeOffset]::MinValue
+    $dated  = [DateTimeOffset]::TryParse($DeletedAt, [Globalization.CultureInfo]::InvariantCulture,
+                                         [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$wanted)
+    if ($paths.Count -eq 1 -or -not $dated) { return [PSCustomObject]@{ Path = $paths[0] } }
+
+    $best      = $paths[0]
+    $bestDelta = [double]::MaxValue
+    foreach ($path in $paths) {
+        try {
+            $delta = [Math]::Abs(((_DeletedAtUtc -RFilePath $path) - $wanted.UtcDateTime).TotalSeconds)
+            if ($delta -lt $bestDelta) { $best = $path; $bestDelta = $delta }
+        } catch { Write-Warning "ai-trash: could not read when '$path' was deleted: $_" }
+    }
+    return [PSCustomObject]@{ Path = $best }
+}
+
+# Lists the $R file of every Recycle Bin item that was deleted from OriginalPath.
+function _RecycleBinPaths {
+    param([string]$OriginalPath)
+    # COM Shell.Application works in interactive sessions.
     try {
-        $shell     = New-Object -ComObject Shell.Application
-        $bin       = $shell.Namespace(10)
-        $best      = $null
-        $bestDelta = [double]::MaxValue
-        foreach ($item in $bin.Items()) {
+        $found = @(foreach ($item in (New-Object -ComObject Shell.Application).Namespace(10).Items()) {
             $from = $item.ExtendedProperty('System.Recycle.DeletedFrom')
-            if ([string]::IsNullOrEmpty($from)) { continue }
-            $full = Join-Path $from $item.Name
-            if ($full -ieq $OriginalPath) {
-                if (-not $DeletedAt) { return $item }
-                try {
-                    $d = $item.ExtendedProperty('System.Recycle.DeletedDate')
-                    if ($null -ne $d) {
-                        $delta = [Math]::Abs(([DateTime]::Parse($DeletedAt) - $d.ToUniversalTime()).TotalSeconds)
-                        if ($delta -lt $bestDelta) { $best = $item; $bestDelta = $delta }
-                    } elseif ($null -eq $best) { $best = $item }
-                } catch { if ($null -eq $best) { $best = $item } }
-            }
-        }
-        if ($null -ne $best) { return $best }
-    } catch { }
+            if (-not [string]::IsNullOrEmpty($from) -and (Join-Path $from $item.Name) -ieq $OriginalPath) { $item.Path }
+        })
+        if ($found.Count -gt 0) { return $found }
+    } catch { Write-Verbose "ai-trash: no shell session, reading the Recycle Bin folder directly: $_" }
 
-    # Fallback: scan $RECYCLE.BIN\<SID> directly (headless/server environments).
-    # $I file format: [int64 version][int64 size][int64 FILETIME][int32 pathLen (v2 only)][UTF-16LE path]
-    try {
-        $sid    = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $root   = [System.IO.Path]::GetPathRoot($OriginalPath)
-        $binDir = Join-Path $root "`$RECYCLE.BIN\$sid"
-        if (Test-Path -LiteralPath $binDir) {
-            $best      = $null
-            $bestDelta = [double]::MaxValue
-            $iFiles = Get-ChildItem -LiteralPath $binDir -Filter '$I*' -Force -ErrorAction SilentlyContinue
-            foreach ($iFile in $iFiles) {
-                try {
-                    $bytes = [System.IO.File]::ReadAllBytes($iFile.FullName)
-                    if ($bytes.Length -lt 28) { continue }
-                    $version   = [System.BitConverter]::ToInt64($bytes, 0)
-                    $pathStart = if ($version -ge 2) { 28 } else { 24 }
-                    $pathBytes = $bytes[$pathStart..($bytes.Length - 1)]
-                    $path      = [System.Text.Encoding]::Unicode.GetString($pathBytes).TrimEnd([char]0)
-                    if ($path -ieq $OriginalPath) {
-                        $rLeaf = '$R' + $iFile.Name.Substring(2)
-                        $rPath = Join-Path $binDir $rLeaf
-                        if (-not $DeletedAt) { return [PSCustomObject]@{ Path = $rPath } }
-                        try {
-                            $filetime = [System.BitConverter]::ToInt64($bytes, 16)
-                            $dt    = [DateTime]::FromFileTimeUtc($filetime)
-                            $delta = [Math]::Abs(([DateTime]::Parse($DeletedAt) - $dt).TotalSeconds)
-                            if ($delta -lt $bestDelta) { $best = [PSCustomObject]@{ Path = $rPath }; $bestDelta = $delta }
-                        } catch { if ($null -eq $best) { $best = [PSCustomObject]@{ Path = $rPath } } }
-                    }
-                } catch { }
-            }
-            if ($null -ne $best) { return $best }
-        }
-    } catch { }
+    # Headless sessions: read $RECYCLE.BIN\<SID> directly.
+    $sid    = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $binDir = Join-Path ([System.IO.Path]::GetPathRoot($OriginalPath)) "`$RECYCLE.BIN\$sid"
+    if (-not (Test-Path -LiteralPath $binDir)) { return }
+    foreach ($iFile in (Get-ChildItem -LiteralPath $binDir -Filter '$I*' -Force -ErrorAction SilentlyContinue)) {
+        try {
+            $bytes = [System.IO.File]::ReadAllBytes($iFile.FullName)
+            if ($bytes.Length -lt 28) { continue }
+            $pathStart = if ([System.BitConverter]::ToInt64($bytes, 0) -ge 2) { 28 } else { 24 }
+            $path      = [System.Text.Encoding]::Unicode.GetString($bytes, $pathStart, $bytes.Length - $pathStart).TrimEnd([char]0)
+            if ($path -ieq $OriginalPath) { Join-Path $binDir ('$R' + $iFile.Name.Substring(2)) }
+        } catch { Write-Verbose "ai-trash: skipped unreadable Recycle Bin record '$($iFile.FullName)': $_" }
+    }
+}
 
-    return $null
+# Returns when an item was deleted, in UTC, from its $I metadata file.
+# $I format: [int64 version][int64 size][int64 FILETIME][int32 pathLen (v2 only)][UTF-16LE path]
+function _DeletedAtUtc {
+    param([string]$RFilePath)
+    $bytes = [System.IO.File]::ReadAllBytes((_GetIFile -RFilePath $RFilePath))
+    return [DateTime]::FromFileTimeUtc([System.BitConverter]::ToInt64($bytes, 16))
 }
 
 # Returns the $I metadata file path corresponding to a $R file path.
