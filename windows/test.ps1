@@ -1192,6 +1192,98 @@ if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($sameSecondPath) -and
     _Pass 'restore: restored the contents of the tracked same-second item'
 } else { _Fail "restore: could not recover the tracked same-second contents. Output: $restoreOutput" }
 
+_Section 'ai-trash CLI: list and restore a legacy item recycled three seconds after its manifest time'
+$legacyDelayedPath = Join-Path $WorkDir 'legacy-delayed.txt'
+$legacyContents = 'legacy contents'
+$legacyContents | Set-Content -LiteralPath $legacyDelayedPath -NoNewline
+Remove-Item -LiteralPath $legacyDelayedPath
+$legacyDelayedBin = _FindInBin -OriginalPath $legacyDelayedPath
+$entries = @(_ReadTestManifest)
+$legacyDelayedEntry = $entries | Where-Object { $_.'original-path' -ieq $legacyDelayedPath }
+if (-not $legacyDelayedBin -or -not $legacyDelayedEntry) { throw "Could not recycle '$legacyDelayedPath'" }
+$recordBytes = [IO.File]::ReadAllBytes($legacyDelayedBin.RecordPath)
+$legacyRecycleAt = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($recordBytes, 16))
+$legacyDelayedEntry.'deleted-at' = $legacyRecycleAt.AddSeconds(-3).ToString('yyyy-MM-ddTHH:mm:ssZ')
+$legacyDelayedEntry.PSObject.Properties.Remove('recycle-name')
+_AiTrash-WriteManifest -Entries $entries
+
+$listOutput = (_AiTrash @('list')) -join "`n"
+$legacyListLine = $listOutput -split "`n" | Where-Object { $_ -match '^legacy-delayed\.txt\s' }
+if ($LASTEXITCODE -eq 0 -and $legacyListLine -and $legacyListLine -notmatch '\bGONE\b') {
+    _Pass 'list: showed the delayed legacy item as available'
+} else { _Fail "list: expected the delayed legacy item to be available. Output: $listOutput" }
+
+$restoreOutput = (_AiTrash @('restore', 'legacy-delayed.txt')) -join "`n"
+if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($legacyDelayedPath) -and
+    [IO.File]::ReadAllText($legacyDelayedPath) -ceq $legacyContents) {
+    _Pass 'restore: recovered the delayed legacy item contents'
+} else { _Fail "restore: expected '$legacyContents' at '$legacyDelayedPath'. Output: $restoreOutput" }
+foreach ($file in @($legacyDelayedBin.Path, $legacyDelayedBin.RecordPath)) {
+    if ([IO.File]::Exists($file)) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $file -Force }
+}
+
+_Section 'Windows commands keep unresolved legacy rows and respect the actual recycle time'
+$daySeconds = 86400
+$legacyCases = @(
+    @{ Name = 'old-row-cleanup'; Command = 'cleanup'; RowSeconds = -$daySeconds; BinSeconds = (29 * $daySeconds) }
+    @{ Name = 'old-row-empty'; Command = 'empty'; RowSeconds = -$daySeconds; BinSeconds = (29 * $daySeconds) }
+    @{ Name = 'old-row-list'; Command = 'list'; RowSeconds = -$daySeconds; BinSeconds = (29 * $daySeconds) }
+    @{ Name = 'old-row-restore'; Command = 'restore'; RowSeconds = -$daySeconds; BinSeconds = (29 * $daySeconds) }
+    @{ Name = 'cutoff-cleanup'; Command = 'cleanup'; RowSeconds = -25; BinSeconds = 30 }
+    @{ Name = 'cutoff-empty'; Command = 'empty'; RowSeconds = -25; BinSeconds = 30 }
+    @{ Name = 'conflicting-claims'; Command = 'restore'; RowSeconds = -4; BinSeconds = 0 }
+    @{ Name = 'size-mismatch'; Command = 'restore'; RowSeconds = -3; BinSeconds = 0 }
+)
+foreach ($case in $legacyCases) {
+    $leaf = "legacy-$($case.Name).txt"
+    $fixturePath = Join-Path $WorkDir $leaf
+    $legacyContents | Set-Content -LiteralPath $fixturePath -NoNewline
+    Remove-Item -LiteralPath $fixturePath
+    $fixtureBin = _FindInBin -OriginalPath $fixturePath
+    $entries = @(_ReadTestManifest)
+    $entry = $entries | Where-Object { $_.'original-path' -ieq $fixturePath }
+    if (-not $fixtureBin -or -not $entry) { throw "Could not recycle '$fixturePath'" }
+    $entry.PSObject.Properties.Remove('recycle-name')
+
+    # Set both timestamps immediately before invoking the command. The cutoff
+    # cases put the row just outside 30 days and the actual recycle time inside.
+    $cutoff = [DateTime]::UtcNow.AddDays(-30)
+    _SetBinDeletionTime -RecordPath $fixtureBin.RecordPath -DeletedAt ($cutoff.AddSeconds($case.BinSeconds))
+    $entry.'deleted-at' = $cutoff.AddSeconds($case.RowSeconds).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $expectedDates = @($entry.'deleted-at')
+    if ($case.Name -eq 'conflicting-claims') {
+        $otherClaim = $entry | Select-Object *
+        $otherClaim.'deleted-at' = $cutoff.AddSeconds(-3).ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $entries += $otherClaim
+        $expectedDates += $otherClaim.'deleted-at'
+    }
+    if ($case.Name -eq 'size-mismatch') { $entry.'original-size' = '1' }
+    _AiTrash-WriteManifest -Entries $entries
+
+    $commandOutput = switch ($case.Command) {
+        'cleanup' { & pwsh -NoProfile -NonInteractive -File "$RepoDir\windows\ai-trash-cleanup.ps1" -DaysOld 30 2>&1 }
+        'empty'   { _AiTrash @('empty', '--force', '--older-than', '30') }
+        'list'    { _AiTrash @('list') }
+        'restore' { _AiTrash @('restore', $leaf) }
+    }
+    $exitCode = $LASTEXITCODE
+    $expectedExit = if ($case.Command -eq 'restore') { 1 } else { 0 }
+    $remaining = @(_ReadTestManifest | Where-Object { $_.'original-path' -ieq $fixturePath } | ForEach-Object { $_.'deleted-at' } | Sort-Object)
+    $datesKept = ($remaining -join ', ') -ceq ($expectedDates -join ', ')
+    $contentsKept = [IO.File]::Exists($fixtureBin.Path) -and [IO.File]::ReadAllText($fixtureBin.Path) -ceq $legacyContents
+    $recordKept = [IO.File]::Exists($fixtureBin.RecordPath)
+    $wasRestored = [IO.File]::Exists($fixturePath)
+    if ($exitCode -eq $expectedExit -and $datesKept -and $contentsKept -and $recordKept -and -not $wasRestored) {
+        _Pass "$($case.Name): kept the legacy manifest and Recycle Bin files"
+    } else {
+        _Fail "$($case.Name): expected manifest dates $($expectedDates -join ', '), found $($remaining -join ', '). Contents kept: $contentsKept. Record kept: $recordKept. Restored: $wasRestored. Exit: $exitCode (expected $expectedExit). Output: $commandOutput"
+    }
+    foreach ($file in @($fixtureBin.Path, $fixtureBin.RecordPath)) {
+        if ([IO.File]::Exists($file)) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath $file -Force }
+    }
+    _AiTrash-WriteManifest -Entries @(_ReadTestManifest | Where-Object { $_.'original-path' -ine $fixturePath })
+}
+
 _Section "rm_wrapper: _AiTrash-IsAiProcess — detects TERM_PROGRAM=cursor"
 $savedTP = $env:TERM_PROGRAM
 $env:TERM_PROGRAM = 'cursor'
