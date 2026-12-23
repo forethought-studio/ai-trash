@@ -397,6 +397,81 @@ case_reset_poison() (
   [[ "$(cat "$CASE_REPO/file.txt")" == "$before" ]] || fail "poisoned reset preserves working-tree bytes"
 )
 
+# clean, checkout and restore destroy file contents that only a snapshot saves.
+# $1 is how the trash is broken: poison (a file in its place) or readonly.
+snapshot_poison_case() {
+  local breakage="$1" subcommand
+  prepare_fixture "snapshot-$breakage"
+  printf 'unsaved edit\n' > "$CASE_REPO/file.txt"
+  printf 'untracked\n' > "$CASE_REPO/untracked.txt"
+  if [[ "$breakage" == readonly ]]; then
+    trap '/bin/chmod u+rwx "$CASE_TRASH" 2>/dev/null || true' EXIT
+    /bin/chmod 0500 "$CASE_TRASH"
+  else
+    poison_trash
+  fi
+  for subcommand in "clean -f" "checkout -- file.txt" "restore file.txt"; do
+    # shellcheck disable=SC2086 # the words are separate git arguments
+    if run_wrapper $subcommand >"$CASE_HOME/output.log" 2>"$CASE_HOME/error.log"; then
+      fail "git $subcommand refuses when the trash is unusable ($breakage)"
+    fi
+    [[ "$(cat "$CASE_REPO/file.txt")" == 'unsaved edit' ]] || fail "git $subcommand keeps the unsaved edit"
+    [[ -f "$CASE_REPO/untracked.txt" ]] || fail "git $subcommand keeps the untracked file"
+    /usr/bin/grep -q 'refusing git' "$CASE_HOME/error.log" || fail "git $subcommand says it was refused"
+  done
+}
+
+case_snapshot_poison() (
+  set -euo pipefail
+  snapshot_poison_case poison
+)
+
+case_snapshot_readonly() (
+  set -euo pipefail
+  snapshot_poison_case readonly
+)
+
+# Every file git is about to destroy must reach the trash, whatever its name and
+# wherever the command runs. Git quotes unusual names and prints clean's paths
+# relative to the current folder, so each of these was once lost for good.
+case_snapshot_names() (
+  set -euo pipefail
+  prepare_fixture snapshot-names
+  local i subcommand
+  local -a names=('plain.txt' $'caf\303\251.txt' 'two words.txt' "it's \"quoted\".txt" $'tab\there.txt' $'line\nbreak.txt' 'back\slash.txt')
+  saved() { /usr/bin/find "$CASE_TRASH" -type f -exec /usr/bin/grep -lx "$1" {} + 2>/dev/null | /usr/bin/grep -q .; }
+
+  mkdir -p "$CASE_REPO/sub/folder"
+  # A tracked file, or git exits 1 for being asked to remove its own folder.
+  printf 'tracked\n' > "$CASE_REPO/sub/tracked.txt"
+  git_real add sub/tracked.txt
+  git_real commit -q -m sub
+  for i in "${!names[@]}"; do printf 'clean %s\n' "$i" > "$CASE_REPO/sub/${names[i]}"; done
+  printf 'in folder\n' > "$CASE_REPO/sub/folder/inner.txt"
+  run_wrapper -C sub clean -fd >/dev/null 2>&1 || fail "clean from a subfolder runs"
+  [[ ! -e "$CASE_REPO/sub/plain.txt" ]] || fail "clean from a subfolder removes the file"
+  for i in "${!names[@]}"; do saved "clean $i" || fail "clean from a subfolder saves ${names[i]}"; done
+  [[ -f "$CASE_TRASH/folder/inner.txt" ]] || fail "a cleaned folder keeps its name in the trash"
+
+  printf 'quiet\n' > "$CASE_REPO/quiet.txt"
+  run_wrapper clean -fq >/dev/null 2>&1 || fail "clean -fq runs"
+  saved quiet || fail "clean -fq saves the file"
+
+  git_real config clean.requireForce false
+  printf 'no force\n' > "$CASE_REPO/noforce.txt"
+  run_wrapper clean >/dev/null 2>&1 || fail "clean without -f runs when git allows it"
+  saved 'no force' || fail "clean without -f saves the file when git allows it"
+
+  for i in "${!names[@]}"; do printf 'base\n' > "$CASE_REPO/${names[i]}"; done
+  git_real add -A
+  git_real commit -q -m names
+  for subcommand in checkout restore; do
+    for i in "${!names[@]}"; do printf '%s %s\n' "$subcommand" "$i" > "$CASE_REPO/${names[i]}"; done
+    run_wrapper "$subcommand" . >/dev/null 2>&1 || fail "$subcommand runs"
+    for i in "${!names[@]}"; do saved "$subcommand $i" || fail "$subcommand saves ${names[i]}"; done
+  done
+)
+
 case_force_push_poison() (
   set -euo pipefail
   prepare_fixture force-push
@@ -459,6 +534,9 @@ run_case poisoned-stash-drop case_stash_drop_poison
 run_case poisoned-stash-clear case_stash_clear_poison
 run_case poisoned-reset-hard case_reset_poison
 run_case poisoned-force-push case_force_push_poison
+run_case poisoned-file-snapshot case_snapshot_poison
+run_case readonly-file-snapshot case_snapshot_readonly
+run_case every-file-name-snapshot case_snapshot_names
 
 if [[ "$FAILURES" -gt 0 ]]; then
   printf '%s failure(s)\n' "$FAILURES" >&2

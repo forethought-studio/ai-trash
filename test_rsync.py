@@ -216,6 +216,21 @@ class RsyncContractTest(unittest.TestCase):
         self.assertEqual(statuses[0][0], 23, f"expected native missing-source exit 23, got {statuses[0]}")
         self.assertEqual(self.trash_items(), [])
 
+    def test_backups_are_kept_when_the_trash_cannot_be_used(self) -> None:
+        source, destination = self.sync_fixture("no-trash")
+        (source / "kept").write_bytes(b"kept")
+        (destination / "deleted").write_bytes(b"only copy")
+        (self.home / ".Trash").write_text("not a folder")
+        (self.home / ".local/share").mkdir(parents=True)
+        (self.home / ".local/share/Trash").write_text("not a folder")
+        result = self.run_rsync(["-a", "--delete", f"{source}/", f"{destination}/"])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((destination / "deleted").exists())
+        staging = self.cache / "ai-trash/rsync-staging"
+        kept = [path for path in staging.rglob("*") if path.is_file()]
+        self.assertEqual([path.read_bytes() for path in kept], [b"only copy"], result.stderr)
+        self.assertIn(str(staging), result.stderr)
+
     def test_missing_operands_and_unknown_option_match_native_without_mutation(self) -> None:
         source, destination = self.sync_fixture("invalid")
         (source / "file").write_bytes(b"source")

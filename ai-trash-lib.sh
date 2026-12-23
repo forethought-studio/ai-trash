@@ -935,21 +935,40 @@ get_unique_trash_path() {
   printf '%s' "$candidate"
 }
 
-# ─── Move a single file via FSMoveObjectToTrashSync (macOS boot volume) ─
+# ─── Move files via FSMoveObjectToTrashSync (macOS boot volume) ────────
 # Writes ptbL/ptbN Put Back metadata to DS_Store. No ai-trash xattrs.
-# Outputs the resulting trash path on success, empty string on failure.
-_fsmove_single() {
-  local abs="$1"
-  local home_dir="$HOME"
-  python3 - "$abs" "$home_dir" <<'PYEOF'
+# Prints one NUL-terminated record per argument, in order: the resulting trash
+# path, or empty if that item did not move. NUL and not newline, because a file
+# name may contain a newline and would shift every later record.
+#
+# ai-trash-move (ai-trash-move.c, compiled by the installer) does the work. The
+# Python below is the same contract for machines with no C compiler: starting an
+# interpreter costs about a second on a busy machine, so it is only the fallback.
+# AI_TRASH_MOVE exists so tests can pick either one; nothing else sets it.
+AI_TRASH_MOVE="${AI_TRASH_MOVE:-${BASH_SOURCE[0]%/*}/ai-trash-move}"
+_fsmove() {
+  if [[ -x "$AI_TRASH_MOVE" ]]; then
+    printf '%s\0' "$@" | "$AI_TRASH_MOVE"
+    return
+  fi
+  local python_mover
+  IFS= read -r -d '' python_mover <<'PYEOF'
 import sys, os, ctypes, pwd
 
-abs_path, home = sys.argv[1], sys.argv[2]
-# Skip when HOME is overridden (test environments)
-if home != pwd.getpwuid(os.getuid()).pw_dir:
-    print(''); sys.exit(0)
+paths = [p for p in sys.stdin.buffer.read().split(b'\0') if p]
+home = os.environ.get('HOME', '')
 
-trash_prefix = home + '/.Trash/'
+def emit(result=b''):
+    sys.stdout.buffer.write(result + b'\0')
+    sys.stdout.buffer.flush()
+
+# Skip when HOME is overridden (e.g. test environments)
+if home != pwd.getpwuid(os.getuid()).pw_dir:
+    for _ in paths:
+        emit()
+    sys.exit(0)
+
+trash_prefix = os.fsencode(home) + b'/.Trash/'
 CS = ctypes.cdll.LoadLibrary(
     '/System/Library/Frameworks/CoreServices.framework/CoreServices')
 
@@ -966,24 +985,21 @@ CS.FSMoveObjectToTrashSync.restype = ctypes.c_int32
 CS.FSMoveObjectToTrashSync.argtypes = [ctypes.POINTER(FSRef), ctypes.POINTER(FSRef),
                                         ctypes.c_uint32]
 DO_NOT_FOLLOW_LEAF_SYMLINK = 0x01
-try:
-    ref = FSRef(); is_dir = ctypes.c_bool(False)
-    if CS.FSPathMakeRefWithOptions(abs_path.encode(), DO_NOT_FOLLOW_LEAF_SYMLINK,
-                                   ctypes.byref(ref),
-                                   ctypes.byref(is_dir)) != 0:
-        print(''); sys.exit(0)
-    result_ref = FSRef()
-    if CS.FSMoveObjectToTrashSync(ctypes.byref(ref),
-                                  ctypes.byref(result_ref), 0) != 0:
-        print(''); sys.exit(0)
+
+for path in paths:
+    ref = FSRef(); result_ref = FSRef(); is_dir = ctypes.c_bool(False)
     buf = ctypes.create_string_buffer(4096)
-    CS.FSRefMakePath(ctypes.byref(result_ref), buf, 4096)
-    rp = buf.value.decode()
-    print(rp if rp.startswith(trash_prefix) else '')
-except Exception as error:
-    print(f'CoreServices trash move failed for {abs_path!r}: {error!r}', file=sys.stderr)
-    print('')
+    status = CS.FSPathMakeRefWithOptions(path, DO_NOT_FOLLOW_LEAF_SYMLINK,
+                                         ctypes.byref(ref), ctypes.byref(is_dir))
+    if status == 0:
+        status = CS.FSMoveObjectToTrashSync(ctypes.byref(ref), ctypes.byref(result_ref), 0)
+    if status == 0:
+        status = CS.FSRefMakePath(ctypes.byref(result_ref), buf, 4096)
+    if status != 0:
+        print(f'CoreServices trash move failed for {path!r} ({status})', file=sys.stderr)
+    emit(buf.value if status == 0 and buf.value.startswith(trash_prefix) else b'')
 PYEOF
+  printf '%s\0' "$@" | python3 -c "$python_mover"
 }
 
 # ─── Move files to system Trash (safe mode, non-AI calls) ──────────────
@@ -1027,8 +1043,8 @@ move_to_system_trash() {
 
     # macOS boot-volume: use FSMoveObjectToTrashSync for Put Back support
     if [[ "$PLATFORM" == "Darwin" && "$(_stat_dev "$(_operand_filesystem_anchor "$operand_abs")")" == "$home_dev" ]]; then
-      local rp
-      rp=$(_fsmove_single "$operand_abs")
+      local rp=""
+      IFS= read -r -d '' rp < <(_fsmove "$operand_abs")
       if [[ -n "$rp" ]]; then
         _write_meta "$rp" "$operand_abs" "$deleted_at" "$deleted_by" "$deleted_proc" "$sz" "$proc_chain"
         touch -h "$rp" 2>/dev/null
@@ -1064,6 +1080,19 @@ move_to_system_trash() {
   return $result
 }
 
+# ─── Create a trash folder, or say why it cannot be used ───────────────
+_prepare_trash_dir() {
+  local trash_dir="$1" reason
+  if ! reason=$(mkdir -p "$trash_dir" 2>&1); then
+    echo "ai-trash: cannot create trash folder $trash_dir: $reason" >&2
+    return 1
+  fi
+  if [[ ! -w "$trash_dir" ]]; then
+    echo "ai-trash: trash folder $trash_dir is not writable" >&2
+    return 1
+  fi
+}
+
 # ─── Move a single file to ai-trash subdirectory via mv ────────────────
 # Fallback for when NSFileManager is unavailable or for non-boot volumes.
 # Assumes the file exists (caller's responsibility).
@@ -1071,14 +1100,10 @@ _mv_file_to_ai_trash_dir() {
   local f="$1" abs_path="$2" deleted_at="$3" deleted_by="$4" deleted_proc="$5" orig_size="$6" proc_chain="$7"
   local trash_dir dest
   trash_dir=$(get_trash_dir "$f")
-  if ! mkdir -p "$trash_dir" 2>/dev/null; then
-    echo "${REAL_CMD:-rm}: $f: trash unavailable on this volume, deleting permanently" >&2
-    if [[ ! -L "$f" && -d "$f" ]]; then
-      /bin/rm -rf "$f"
-    else
-      /bin/rm -f "$f"
-    fi
-    return $?
+  if ! _prepare_trash_dir "$trash_dir"; then
+    # An AI tool can retry a refused delete; nobody can retry a lost file.
+    echo "${REAL_CMD:-rm}: $f: not deleted: the trash cannot be used" >&2
+    return 1
   fi
   dest=$(get_unique_trash_path "$trash_dir" "${f##*/}")
   if mv "$f" "$dest"; then
@@ -1141,70 +1166,12 @@ move_to_ai_trash() {
 
     # Batch-trash boot-volume files via FSMoveObjectToTrashSync — writes Put Back metadata
     if [[ ${#boot_srcs[@]} -gt 0 ]]; then
-      local paths_tmp="" py_out=""
-      paths_tmp=$(mktemp 2>/dev/null) || true
-      if [[ -n "$paths_tmp" ]]; then
-        printf '%s\0' "${boot_srcs[@]}" > "$paths_tmp"
-        py_out=$(python3 - "$paths_tmp" <<'PYEOF'
-import sys, os, ctypes, pwd
-
-with open(sys.argv[1], 'rb') as fh:
-    paths = [p.decode() for p in fh.read().split(b'\0') if p]
-
-home = os.environ.get('HOME', '')
-# Skip when HOME is overridden (e.g. test environments)
-if home != pwd.getpwuid(os.getuid()).pw_dir:
-    for _ in paths:
-        print('')
-    sys.exit(0)
-
-trash_prefix = home + '/.Trash/'
-
-CS = ctypes.cdll.LoadLibrary(
-    '/System/Library/Frameworks/CoreServices.framework/CoreServices')
-
-class FSRef(ctypes.Structure):
-    _fields_ = [('hidden', ctypes.c_uint8 * 80)]
-
-CS.FSPathMakeRefWithOptions.restype = ctypes.c_int32
-CS.FSPathMakeRefWithOptions.argtypes = [ctypes.c_char_p, ctypes.c_uint32,
-                                         ctypes.POINTER(FSRef),
-                                         ctypes.POINTER(ctypes.c_bool)]
-CS.FSRefMakePath.restype = ctypes.c_int32
-CS.FSRefMakePath.argtypes = [ctypes.POINTER(FSRef), ctypes.c_char_p, ctypes.c_uint32]
-CS.FSMoveObjectToTrashSync.restype = ctypes.c_int32
-CS.FSMoveObjectToTrashSync.argtypes = [ctypes.POINTER(FSRef), ctypes.POINTER(FSRef),
-                                        ctypes.c_uint32]
-DO_NOT_FOLLOW_LEAF_SYMLINK = 0x01
-
-for path in paths:
-    try:
-        ref = FSRef(); is_dir = ctypes.c_bool(False)
-        if CS.FSPathMakeRefWithOptions(path.encode(), DO_NOT_FOLLOW_LEAF_SYMLINK,
-                                       ctypes.byref(ref),
-                                       ctypes.byref(is_dir)) != 0:
-            print(''); continue
-        result_ref = FSRef()
-        if CS.FSMoveObjectToTrashSync(ctypes.byref(ref),
-                                      ctypes.byref(result_ref), 0) != 0:
-            print(''); continue
-        buf = ctypes.create_string_buffer(4096)
-        CS.FSRefMakePath(ctypes.byref(result_ref), buf, 4096)
-        rp = buf.value.decode()
-        print(rp if rp.startswith(trash_prefix) else '')
-    except Exception as error:
-        print(f'CoreServices trash move failed for {path!r}: {error!r}', file=sys.stderr)
-        print('')
-PYEOF
-        ) || py_out=""
-        /bin/rm -f "$paths_tmp"
-      fi
-
-      # Map result paths back to source files (one line per entry, empty = failure)
+      # Map result paths back to source files (one record per entry, empty = failure)
       local -a result_paths=()
-      while IFS= read -r line; do
-        result_paths+=("$line")
-      done <<< "$py_out"
+      local moved_path
+      while IFS= read -r -d '' moved_path; do
+        result_paths+=("$moved_path")
+      done < <(_fsmove "${boot_srcs[@]}")
 
       for i in "${!boot_srcs[@]}"; do
         local f="${boot_srcs[$i]}" abs="${boot_abs[$i]}" sz="${boot_sizes[$i]}"
@@ -1267,7 +1234,9 @@ PYEOF
 }
 
 # ─── Copy files to ai-trash as snapshots (originals stay in place) ─────
-# Used by git_wrapper and find_wrapper for pre-snapshots before destructive ops.
+# Used by git_wrapper for pre-snapshots before destructive ops.
+# Returns 2 if a trash folder cannot be used (the caller must not go on to
+# destroy the original), 1 if some file could not be copied.
 snapshot_to_ai_trash() {
   local result=0
   local deleted_at deleted_by deleted_proc proc_chain
@@ -1284,7 +1253,7 @@ snapshot_to_ai_trash() {
 
     local trash_dir dest
     trash_dir=$(get_trash_dir "$f")
-    mkdir -p "$trash_dir" 2>/dev/null || continue
+    _prepare_trash_dir "$trash_dir" || return 2
     dest=$(get_unique_trash_path "$trash_dir" "${f##*/}")
 
     if cp -a "$f" "$dest" 2>/dev/null || cp -R "$f" "$dest" 2>/dev/null; then
@@ -1357,8 +1326,13 @@ import_rsync_backup_dir_to_ai_trash() {
     fi
   done
 
+  # A backup that did not reach the trash is the only copy left of that file.
+  if [[ "$result" -ne 0 ]]; then
+    echo "ai-trash: some rsync backups could not be moved to the trash; they are kept in $backup_dir" >&2
+    return "$result"
+  fi
   /bin/rm -rf "$backup_dir" 2>/dev/null || true
-  return $result
+  return 0
 }
 
 # ─── Save text content as a named file in ai-trash ────────────────────

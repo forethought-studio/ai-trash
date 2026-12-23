@@ -73,7 +73,7 @@ if [[ "$PLATFORM" == "Darwin" ]]; then
 else
   # Linux: remove the cron job
   CRON_MARKER="# ai-trash-cleanup"
-  if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+  if grep -qF "$CRON_MARKER" < <(crontab -l); then
     crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" | crontab -
     echo "  cron job removed"
   fi
@@ -99,7 +99,7 @@ done
 
 # ─── Remove scripts ────────────────────────────────────────────────────
 
-for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash-cleanup ai-trash check-path-shadows.sh; do
+for f in ai-trash-lib.sh ai-trash-move rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash-cleanup ai-trash check-path-shadows.sh; do
   if [[ -f "$BIN/$f" ]]; then
     _mutate_prefix "$BIN" /bin/rm -f "$BIN/$f"
     echo "  removed $BIN/$f"
@@ -117,7 +117,7 @@ for c in "${CANDIDATES[@]}"; do
   [[ "$c" == "$BIN" ]] && continue
   if [[ -f "$c/rm_wrapper.sh" ]] && grep -q "ai-trash" "$c/rm_wrapper.sh" 2>/dev/null; then
     echo "  removing stale install from $c"
-    for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
+    for f in ai-trash-lib.sh ai-trash-move rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
       _mutate_prefix "$c" /bin/rm -f "$c/$f"
     done
     for cmd in rm rmdir unlink git find rsync; do

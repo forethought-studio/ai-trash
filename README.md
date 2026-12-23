@@ -16,6 +16,7 @@ AI coding agents delete the wrong file more often than you'd expect. By the time
 - `/usr/local/bin/rm` (or `/opt/homebrew/bin/rm` on Apple Silicon) is replaced with a wrapper. Since that directory precedes `/bin` in the default PATH, all `rm` calls — from your shell, scripts, build tools, and AI agents — go through it automatically.
 - **macOS**: files on the boot volume go directly to `~/.Trash/` via `FSMoveObjectToTrashSync` (CoreServices), so Finder's **Put Back** works out of the box. They are tagged with `com.ai-trash.*` extended attributes so `ai-trash list/restore/empty` can identify them. Files on external drives use `<volume>/.Trashes/<uid>/ai-trash/`.
 - **Linux**: files go to `~/.local/share/Trash/ai-trash/`; other volumes use `<mountpoint>/.Trash-<uid>/ai-trash/`.
+- **If the trash can't be used** (for example, a drive where ai-trash can't create its trash folder), an AI tool's delete is refused with an error and the file stays where it is. `git clean`, `checkout`, `restore` and `reset --hard` are refused the same way. To let AI tools delete there anyway, add the location to `BYPASS_TRASH_PATTERNS`. In `safe` mode, your own `rm` still deletes the file permanently, with a warning.
 - **Windows**: a PowerShell `Remove-Item` function is dot-sourced from `$PROFILE` and routes deleted files to the **Windows Recycle Bin** via `Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile`. A JSON manifest at `%USERPROFILE%\.config\ai-trash\manifest.json` tracks each deletion so `ai-trash list/restore/empty` can find and recover items. Explorer's native "Restore" also works, since the files are in the real Recycle Bin.
 - Each trashed item keeps its original filename. Name collisions are handled Finder-style: `file (2).txt`, `file (3).txt`.
 - Metadata is stored as extended attributes on the file itself: original path, deletion time (UTC), who deleted it, and original size.
@@ -41,7 +42,7 @@ Detection works by checking environment variables first (IDE terminals like Curs
 **macOS**
 - macOS Monterey 12+ (Ventura 13+, Sonoma 14+ also tested)
 - Bash 3.2+ (ships with macOS)
-- Python 3 (for Put Back support via `FSMoveObjectToTrashSync` — falls back to plain move without it)
+- Apple's Command Line Tools (`xcode-select --install`), so the installer can compile the small helper that moves files to the Trash with Put Back support. Without them ai-trash uses Python 3, which is slower, and without Python 3 a plain move that Finder cannot Put Back (`ai-trash restore` still works)
 - `/usr/local/bin` (Intel) or `/opt/homebrew/bin` (Apple Silicon) must precede `/bin` in PATH
 
 **Linux**

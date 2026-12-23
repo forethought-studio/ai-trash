@@ -69,9 +69,9 @@ fi
 # ─── Preflight ─────────────────────────────────────────────────────────
 
 # Check that $BIN comes before /bin in PATH
-path_our=$(echo "$PATH" | tr ':' '\n' | grep -nx "$BIN"  | head -1 | cut -d: -f1 || true)
-path_bin=$(echo "$PATH" | tr ':' '\n' | grep -nx "/bin$" | head -1 | cut -d: -f1 || true)
-if [[ -n "$path_our" && -n "$path_bin" && "$path_our" -gt "$path_bin" ]]; then
+before_bin=":$PATH:"
+before_bin="${before_bin%%:/bin:*}:"
+if [[ ":$PATH:" == *":/bin:"* && ":$PATH:" == *":$BIN:"* && "$before_bin" != *":$BIN:"* ]]; then
   echo "warning: /bin appears before $BIN in your PATH."
   echo "         The rm override won't intercept calls until this is fixed."
 fi
@@ -135,6 +135,24 @@ _install_payload "$SCRIPT_DIR/find_wrapper.sh"  "$BIN/find_wrapper.sh"
 _install_payload "$SCRIPT_DIR/rsync_wrapper.sh" "$BIN/rsync_wrapper.sh"
 _install_payload "$SCRIPT_DIR/ai-trash-cleanup" "$BIN/ai-trash-cleanup"
 _install_payload "$SCRIPT_DIR/ai-trash"         "$BIN/ai-trash"
+
+# The Trash mover is compiled here. Without a working compiler the library uses
+# its Python fallback, so a mover left by an earlier version must not stay.
+# xcode-select is asked first because running cc without the tools installed
+# opens a dialog on the user's screen.
+MOVER_INSTALLED=0
+if [[ "$PLATFORM" == "Darwin" ]]; then
+  MOVER_BUILD=$(mktemp -d "${TMPDIR:-/private/tmp}/ai-trash-build.XXXXXX")
+  if xcode-select -p >/dev/null 2>&1 \
+     && bash "$SCRIPT_DIR/scripts/build-mover.sh" "$MOVER_BUILD/ai-trash-move"; then
+    _install_payload "$MOVER_BUILD/ai-trash-move" "$BIN/ai-trash-move"
+    MOVER_INSTALLED=1
+  elif [[ -e "$BIN/ai-trash-move" ]]; then
+    _install_path /bin/rm -f "$BIN/ai-trash-move"
+  fi
+  /bin/rm -rf "$MOVER_BUILD"
+fi
+
 _install_payload "$SCRIPT_DIR/scripts/check-path-shadows.sh" "$BIN/check-path-shadows.sh"
 
 # Create rm, rmdir, and unlink symlinks
@@ -148,6 +166,12 @@ _install_path ln -sf "$BIN/find_wrapper.sh" "$BIN/find"
 _install_path ln -sf "$BIN/rsync_wrapper.sh" "$BIN/rsync"
 
 echo "  ai-trash-lib.sh installed (shared library)"
+if [[ "$MOVER_INSTALLED" == 1 ]]; then
+  echo "  ai-trash-move installed (fast Trash mover)"
+elif [[ "$PLATFORM" == "Darwin" ]]; then
+  echo "  ai-trash-move not built: deletes will use Python, which is slower."
+  echo "  To speed them up, run 'xcode-select --install', then install again."
+fi
 echo "  rm_wrapper.sh installed"
 echo "  $BIN/rm     → rm_wrapper.sh"
 echo "  $BIN/rmdir  → rm_wrapper.sh"
@@ -211,7 +235,7 @@ else
   CRON_LINE="0 */6 * * * $BIN/ai-trash-cleanup $CRON_MARKER"
 
   # Only add if not already present
-  if crontab -l 2>/dev/null | grep -qF "$CRON_MARKER"; then
+  if grep -qF "$CRON_MARKER" < <(crontab -l); then
     echo "  cron job already installed (runs every 6 hours, purges items >30 days old)"
   else
     ( crontab -l 2>/dev/null; echo "$CRON_LINE" ) | crontab -
@@ -258,7 +282,7 @@ for c in "${CANDIDATES[@]}"; do
   [[ "$c" == "$BIN" ]] && continue
   if [[ -f "$c/rm_wrapper.sh" ]] && grep -q "ai-trash" "$c/rm_wrapper.sh" 2>/dev/null; then
     echo "  removing stale install from $c"
-    for f in ai-trash-lib.sh rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
+    for f in ai-trash-lib.sh ai-trash-move rm_wrapper.sh git_wrapper.sh find_wrapper.sh rsync_wrapper.sh ai-trash ai-trash-cleanup check-path-shadows.sh; do
       _remove_stale_path "$c" "$c/$f"
     done
     for cmd in rm rmdir unlink git find rsync; do

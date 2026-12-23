@@ -218,18 +218,76 @@ _save_git_recovery() {
   fi
 }
 
-# ─── Helper: snapshot a list of repo-relative files ────────────────────
+# Same rule for file copies: with no trash folder there is no way back, so the
+# git command must not run. A single file that cannot be copied does not stop it.
+_snapshot() {
+  local status=0
+  snapshot_to_ai_trash "$@" || status=$?
+  [[ "$status" -ne 2 ]]
+}
+
+_refuse_unsaved() {
+  printf 'ai-trash: refusing git %s: files could not be saved to the trash first\n' "$SUBCMD" >&2
+  exit 1
+}
+
+# ─── Helper: snapshot a NUL-separated list of files under a folder ─────
+# NUL, because git quotes unusual names in line output and a quoted name matches
+# no file, so the file would be destroyed without a copy.
 _snapshot_files() {
+  local base="$1" f
   local -a files=()
-  while IFS= read -r f; do
-    [[ -z "$f" ]] && continue
-    local full="$TOPLEVEL/$f"
-    [[ -e "$full" || -L "$full" ]] && files+=("$full")
+  while IFS= read -r -d '' f; do
+    # A trailing slash would leave the trash copy of a folder without a name.
+    f="$base/${f%/}"
+    [[ -e "$f" || -L "$f" ]] && files+=("$f")
   done
 
   if [[ ${#files[@]} -gt 0 ]]; then
-    snapshot_to_ai_trash "${files[@]}"
+    _snapshot "${files[@]}"
   fi
+}
+
+# Modified tracked files; git prints these relative to the repo root.
+_snapshot_diff() {
+  "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff "$@" --name-only -z 2>/dev/null |
+    _snapshot_files "$TOPLEVEL" || _refuse_unsaved
+}
+
+# What `git clean` would remove, NUL-separated and relative to the folder git
+# runs in. clean has no -z, so its C-style quoting is undone here.
+_clean_targets() {
+  local arg line past_options=false
+  local -a args=()
+  for arg in "$@"; do
+    # A quiet dry run prints nothing, which would read as "nothing to save".
+    if [[ "$past_options" == false ]]; then
+      case "$arg" in
+        --) past_options=true ;;
+        --q*) continue ;;
+        -*)
+          if [[ "$arg" =~ ^-([dfinxX]*)q([dfinqxX]*)(e.*)?$ ]]; then
+            arg="-${BASH_REMATCH[1]}${BASH_REMATCH[2]//q/}${BASH_REMATCH[3]}"
+            [[ "$arg" == "-" ]] && continue
+          fi
+          ;;
+      esac
+    fi
+    args+=("$arg")
+  done
+  # LC_ALL=C forces English output
+  LC_ALL=C "$REAL_GIT" "${GLOBAL_ARGS[@]}" clean -n ${args[@]+"${args[@]}"} 2>/dev/null |
+    while IFS= read -r line; do
+      [[ "$line" == "Would remove "* ]] || continue
+      line="${line#Would remove }"
+      if [[ "$line" == '"'*'"' ]]; then
+        line="${line#\"}"
+        line="${line%\"}"
+        # printf %b undoes every escape git writes except \"
+        printf -v line '%b' "${line//\\\"/\\042}"
+      fi
+      printf '%s\0' "$line"
+    done
 }
 
 # ─── Subcommand handlers ──────────────────────────────────────────────
@@ -247,17 +305,15 @@ case "$SUBCMD" in
       esac
     done
 
+    # clean.requireForce=false makes git delete without -f
+    if [[ "$has_force_flag" == false &&
+      "$("$REAL_GIT" "${GLOBAL_ARGS[@]}" config --bool clean.requireForce 2>/dev/null)" == false ]]; then
+      has_force_flag=true
+    fi
+
     if [[ "$has_force_flag" == true ]]; then
-      # Dry-run to find what would be cleaned (LC_ALL=C forces English output)
-      dry_output=$(LC_ALL=C "$REAL_GIT" "${GLOBAL_ARGS[@]}" clean -n "${SUB_ARGS[@]}" 2>/dev/null) || true
-      if [[ -n "$dry_output" ]]; then
-        echo "$dry_output" | sed -n 's/^Would remove //p' | while IFS= read -r f; do
-          [[ -z "$f" ]] && continue
-          # git clean -n outputs paths relative to the repo root
-          full="$TOPLEVEL/$f"
-          [[ -e "$full" || -L "$full" ]] && snapshot_to_ai_trash "$full"
-        done
-      fi
+      clean_base="$TOPLEVEL/$("$REAL_GIT" "${GLOBAL_ARGS[@]}" rev-parse --show-prefix)"
+      _clean_targets ${SUB_ARGS[@]+"${SUB_ARGS[@]}"} | _snapshot_files "${clean_base%/}" || _refuse_unsaved
     fi
 
     exec "$REAL_GIT" "$@"
@@ -284,7 +340,7 @@ case "$SUBCMD" in
 
     if [[ "$has_dd" == true || "$has_dot" == true ]]; then
       # Snapshot modified working-tree files
-      "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff --name-only 2>/dev/null | _snapshot_files
+      _snapshot_diff
     fi
 
     exec "$REAL_GIT" "$@"
@@ -311,9 +367,9 @@ case "$SUBCMD" in
     fi
 
     # Snapshot modified working-tree files (unstaged changes)
-    "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff --name-only 2>/dev/null | _snapshot_files
+    _snapshot_diff
     # Also snapshot staged changes (visible via --cached)
-    "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff --cached --name-only 2>/dev/null | _snapshot_files
+    _snapshot_diff --cached
 
     exec "$REAL_GIT" "$@"
     ;;
@@ -345,8 +401,8 @@ case "$SUBCMD" in
       fi
 
       # Also snapshot modified files directly
-      "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff --name-only 2>/dev/null | _snapshot_files
-      "$REAL_GIT" "${GLOBAL_ARGS[@]}" diff --cached --name-only 2>/dev/null | _snapshot_files
+      _snapshot_diff
+      _snapshot_diff --cached
     fi
 
     exec "$REAL_GIT" "$@"

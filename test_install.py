@@ -24,6 +24,9 @@ class InstallerContractTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(fixture.sudo_marker.exists(), result.stdout + result.stderr)
             self.assertTrue((fixture.install_bin / "ai-trash-cleanup").stat().st_mode & stat.S_IXUSR)
+            mover = fixture.install_bin / "ai-trash-move"
+            self.assertTrue(mover.stat().st_mode & stat.S_IXUSR)
+            self.assertIn("ai-trash-move installed", result.stdout)
             self.assertEqual(
                 (fixture.install_bin / "rm").resolve(),
                 (fixture.install_bin / "rm_wrapper.sh").resolve(),
@@ -39,6 +42,18 @@ class InstallerContractTest(unittest.TestCase):
                 str(fixture.home / "Library/Logs/ai-trash/cleanup.err"),
             )
             self.assertIn("bootstrap", fixture.launchctl_log.read_text())
+
+    def test_without_compiler_installs_and_removes_an_outdated_mover(self) -> None:
+        with self.installation_fixture() as fixture:
+            fixture.command("xcode-select", body="exit 2\n")
+            outdated = fixture.install_bin / "ai-trash-move"
+            outdated.write_text("old\n")
+
+            result = fixture.run()
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(outdated.exists())
+            self.assertIn("xcode-select --install", result.stdout)
 
     def test_relative_prefix_is_refused_before_sudo_or_filesystem_changes(self) -> None:
         with self.installation_fixture() as fixture:
@@ -89,6 +104,7 @@ class InstallerContractTest(unittest.TestCase):
             self.assertFalse(fixture.sudo_marker.exists(), result.stdout + result.stderr)
             self.assertFalse((fixture.install_bin / "ai-trash-cleanup").exists())
             self.assertFalse((fixture.install_bin / "rm").exists())
+            self.assertFalse((fixture.install_bin / "ai-trash-move").exists())
             self.assertFalse(
                 (fixture.home / "Library/LaunchAgents/com.ai-trash.cleanup.plist").exists()
             )
@@ -111,12 +127,12 @@ class _InstallationFixture:
         self.launchctl_log = self.root / "launchctl.log"
         for directory in (self.home, self.install_bin, self.command_bin):
             directory.mkdir(parents=True)
-        self._command("uname", "printf 'Darwin\\n'\n")
-        self._command(
-            "sudo", 'printf called > "$SUDO_MARKER"\nexit 91\n'
+        self.command("uname", body="printf 'Darwin\\n'\n")
+        self.command(
+            "sudo", body='printf called > "$SUDO_MARKER"\nexit 91\n'
         )
-        self._command(
-            "launchctl", 'printf "%s\\n" "$*" >> "$LAUNCHCTL_LOG"\n'
+        self.command(
+            "launchctl", body='printf "%s\\n" "$*" >> "$LAUNCHCTL_LOG"\n'
         )
 
     def __enter__(self) -> _InstallationFixture:
@@ -125,7 +141,7 @@ class _InstallationFixture:
     def __exit__(self, *_: object) -> None:
         self._temporary.cleanup()
 
-    def _command(self, name: str, body: str) -> None:
+    def command(self, name: str, *, body: str) -> None:
         command = self.command_bin / name
         command.write_text(f"#!/bin/bash\nset -euo pipefail\n{body}")
         command.chmod(0o755)
@@ -144,7 +160,7 @@ class _InstallationFixture:
             env=environment,
             text=True,
             capture_output=True,
-            timeout=20,
+            timeout=120,
             check=False,
         )
 
@@ -162,7 +178,7 @@ class _InstallationFixture:
             env=environment,
             text=True,
             capture_output=True,
-            timeout=20,
+            timeout=120,
             check=False,
         )
 
