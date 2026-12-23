@@ -73,19 +73,7 @@ function _ReadTestManifest {
 
 function _FindInBin {
     param([string]$OriginalPath)
-    # Try COM Shell.Application first (works in interactive sessions).
-    try {
-        $shell = New-Object -ComObject Shell.Application
-        $bin   = $shell.Namespace(10)
-        foreach ($item in $bin.Items()) {
-            $from = $item.ExtendedProperty('System.Recycle.DeletedFrom')
-            if ([string]::IsNullOrEmpty($from)) { continue }
-            $full = Join-Path $from $item.Name
-            if ($full -ieq $OriginalPath) { return $item }
-        }
-    } catch { }
-
-    # Fallback: scan $RECYCLE.BIN\<SID> directly (headless/server environments).
+    # Read the bin directly so Explorer's cached items cannot outlive a fixture.
     # $I file format: [int64 version][int64 size][int64 FILETIME][int32 pathLen (v2 only)][UTF-16LE path]
     try {
         $sid    = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -101,13 +89,25 @@ function _FindInBin {
                     $pathStart = if ($version -ge 2) { 28 } else { 24 }
                     $pathBytes = $bytes[$pathStart..($bytes.Length - 1)]
                     $path      = [System.Text.Encoding]::Unicode.GetString($pathBytes).TrimEnd([char]0)
-                    if ($path -ieq $OriginalPath) { return [PSCustomObject]@{ Path = Join-Path $binDir ('$R' + $iFile.Name.Substring(2)) } }
+                    if ($path -ieq $OriginalPath) {
+                        $payload = Join-Path $binDir ('$R' + $iFile.Name.Substring(2))
+                        if (Test-Path -LiteralPath $payload) {
+                            return [PSCustomObject]@{ Path = $payload; RecordPath = $iFile.FullName }
+                        }
+                    }
                 } catch { }
             }
         }
     } catch { }
 
     return $null
+}
+
+function _SetBinDeletionTime {
+    param([string]$RecordPath, [DateTime]$DeletedAt)
+    $bytes = [IO.File]::ReadAllBytes($RecordPath)
+    [BitConverter]::GetBytes($DeletedAt.ToFileTimeUtc()).CopyTo($bytes, 16)
+    [IO.File]::WriteAllBytes($RecordPath, $bytes)
 }
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -152,6 +152,13 @@ if ($manifestEntry) {
 
     if ($manifestEntry.'deleted-by') { _Pass "meta: deleted-by ($($manifestEntry.'deleted-by'))" }
     else { _Fail "meta: deleted-by empty" }
+
+    $nameProperty = $manifestEntry.PSObject.Properties['recycle-name']
+    if ($nameProperty -and $binItem -and $nameProperty.Value -ceq [IO.Path]::GetFileName($binItem.Path)) {
+        _Pass 'meta: recycle-name is the exact $R leaf'
+    } else {
+        _Fail 'meta: manifest recycle-name does not match the $R leaf'
+    }
 } else {
     _Fail "meta: manifest entry not found, skipping metadata tests"
 }
@@ -499,7 +506,7 @@ if (Test-Path $fDeep) {
     else { _Fail "restore parent: content corrupted" }
 } else { _Fail "restore parent: file not at original path. Output: $out" }
 
-_Section "ai-trash-cleanup.ps1: old entries purged from manifest and Recycle Bin"
+_Section "ai-trash-cleanup.ps1: old legacy item purged from manifest and Recycle Bin"
 # Delete a file so it lands in the bin + manifest.
 $cleanupOldFile = Join-Path $WorkDir "cleanup-old.txt"
 "old" | Set-Content $cleanupOldFile
@@ -510,11 +517,17 @@ $preCleanupEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq
 if ($preCleanupEntry) { _Pass "cleanup: pre-cleanup manifest entry present" }
 else { _Fail "cleanup: file not in manifest before cleanup test" }
 
-# Backdate the manifest entry to 31 days ago so the cleanup script will purge it.
+# Backdate both records to 31 days ago and use the pre-recycle-name format.
+$cleanupOldBin = _FindInBin -OriginalPath $absCleanupOld
+if (-not $cleanupOldBin) { throw "cleanup: no Recycle Bin pair for '$absCleanupOld'" }
+$oldDate = [DateTime]::UtcNow.AddDays(-31)
+_SetBinDeletionTime -RecordPath $cleanupOldBin.RecordPath -DeletedAt $oldDate
 $allEntries = @(_ReadTestManifest)
-$oldDate    = (Get-Date).AddDays(-31).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 foreach ($e in $allEntries) {
-    if ($e.'original-path' -ieq $absCleanupOld) { $e.'deleted-at' = $oldDate }
+    if ($e.'original-path' -ieq $absCleanupOld) {
+        $e.'deleted-at' = $oldDate.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $e.PSObject.Properties.Remove('recycle-name')
+    }
 }
 _AiTrash-WriteManifest -Entries $allEntries
 
@@ -536,9 +549,13 @@ if ($afterEntries.Count -eq $expectedAfter) { _Pass "cleanup: recent entries kep
 else { _Fail "cleanup: expected $expectedAfter entries after cleanup, got $($afterEntries.Count)" }
 
 # The actual $R/$I files must be deleted from the Recycle Bin.
-$binAfterCleanup = _FindInBin -OriginalPath $absCleanupOld
-if (-not $binAfterCleanup) { _Pass "cleanup: old bin item deleted from Recycle Bin" }
-else { _Fail "cleanup: old bin item still in Recycle Bin after cleanup" }
+$cleanupPayloadExists = Test-Path -LiteralPath $cleanupOldBin.Path
+$cleanupRecordExists = Test-Path -LiteralPath $cleanupOldBin.RecordPath
+if (-not $cleanupPayloadExists -and -not $cleanupRecordExists) {
+    _Pass 'cleanup: old legacy payload and record deleted from Recycle Bin'
+} else {
+    _Fail "cleanup: old legacy files remain. Payload exists: $cleanupPayloadExists. Record exists: $cleanupRecordExists"
+}
 
 _Section "ai-trash-cleanup.ps1: entry with unparseable deleted-at is kept"
 $preBadDate   = @(_ReadTestManifest)
@@ -1042,9 +1059,6 @@ if ($out -match 'No items to delete') { _Pass "empty no-items: correct message" 
 else { _Fail "empty no-items: unexpected output: $out" }
 
 _Section "ai-trash CLI: empty --older-than with value — old items deleted, recent kept"
-# Add one old entry and one recent entry
-$nowStr2 = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-$old10Str = (Get-Date).AddDays(-10).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 # Create real files and delete them so they're in the bin
 $fOlderDel = Join-Path $WorkDir "older-del.txt"
 $fRecentKeep = Join-Path $WorkDir "recent-keep.txt"
@@ -1052,15 +1066,19 @@ $fRecentKeep = Join-Path $WorkDir "recent-keep.txt"
 "new" | Set-Content $fRecentKeep
 Remove-Item -LiteralPath $fOlderDel
 Remove-Item -LiteralPath $fRecentKeep
-# Backdate the first entry
+# Keep the actual Recycle Bin and manifest deletion times in sync.
+$olderBin = _FindInBin -OriginalPath $fOlderDel
+$recentBin = _FindInBin -OriginalPath $fRecentKeep
+if (-not $olderBin -or -not $recentBin) { throw 'empty --older-than 5: expected old and recent Recycle Bin pairs' }
+$old10 = [DateTime]::UtcNow.AddDays(-10)
+_SetBinDeletionTime -RecordPath $olderBin.RecordPath -DeletedAt $old10
 $olderEntries = @(_ReadTestManifest)
 foreach ($e in $olderEntries) {
     if ((Split-Path $e.'original-path' -Leaf) -eq 'older-del.txt') {
-        $e.'deleted-at' = $old10Str
+        $e.'deleted-at' = $old10.ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
 }
 _AiTrash-WriteManifest -Entries $olderEntries
-$beforeOlder = @(_ReadTestManifest).Count
 # Empty items older than 5 days
 _AiTrash @('empty', '--force', '--older-than', '5') | Out-Null
 $afterOlder = @(_ReadTestManifest)
@@ -1070,6 +1088,12 @@ if ($oldGone) { _Pass "empty --older-than 5: old entry removed" }
 else { _Fail "empty --older-than 5: old entry still present" }
 if ($newKept) { _Pass "empty --older-than 5: recent entry kept" }
 else { _Fail "empty --older-than 5: recent entry was removed" }
+if ((Test-Path -LiteralPath $olderBin.Path) -or (Test-Path -LiteralPath $olderBin.RecordPath)) {
+    _Fail 'empty --older-than 5: old Recycle Bin payload or record remains'
+} else { _Pass 'empty --older-than 5: old Recycle Bin payload and record deleted' }
+if ((Test-Path -LiteralPath $recentBin.Path) -and (Test-Path -LiteralPath $recentBin.RecordPath)) {
+    _Pass 'empty --older-than 5: recent Recycle Bin payload and record kept'
+} else { _Fail 'empty --older-than 5: recent Recycle Bin payload or record is missing' }
 
 _Section "ai-trash-cleanup.ps1: recent entry preserved (not purged)"
 $fCleanupNew = Join-Path $WorkDir "cleanup-recent.txt"
@@ -1083,6 +1107,88 @@ else { _Fail "cleanup recent: entry not found before cleanup" }
 $postNewEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $absCleanupNew }
 if ($postNewEntry) { _Pass "cleanup recent: recent entry preserved after cleanup" }
 else { _Fail "cleanup recent: recent entry was incorrectly purged" }
+
+foreach ($purge in @('cleanup', 'empty --older-than')) {
+    _Section "${purge}: preserves a newer deletion after the old copy is gone"
+    $replacementPath = Join-Path $WorkDir "$($purge.Split(' ')[0])-replacement.txt"
+    'old contents' | Set-Content -LiteralPath $replacementPath -NoNewline
+    Remove-Item -LiteralPath $replacementPath
+    $oldBin = _FindInBin -OriginalPath $replacementPath
+    $entries = @(_ReadTestManifest)
+    $oldEntry = $entries | Where-Object { $_.'original-path' -ieq $replacementPath }
+    if (-not $oldBin -or -not $oldEntry) { throw "${purge}: could not recycle the old fixture at '$replacementPath'" }
+    $expiredAt = [DateTime]::UtcNow.AddDays(-31)
+    $expiredText = $expiredAt.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    _SetBinDeletionTime -RecordPath $oldBin.RecordPath -DeletedAt $expiredAt
+    $oldEntry.'deleted-at' = $expiredText
+    _AiTrash-WriteManifest -Entries $entries
+
+    # Simulate the old item being removed outside ai-trash, leaving its manifest entry.
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath @($oldBin.Path, $oldBin.RecordPath) -Force
+    'replacement contents' | Set-Content -LiteralPath $replacementPath -NoNewline
+    Remove-Item -LiteralPath $replacementPath
+    $replacementBin = _FindInBin -OriginalPath $replacementPath
+    $entries = @(_ReadTestManifest)
+    $replacementEntry = $entries | Where-Object {
+        $_.'original-path' -ieq $replacementPath -and $_.'deleted-at' -ne $expiredText
+    }
+    if (-not $replacementBin -or -not $replacementEntry) { throw "${purge}: could not recycle the replacement at '$replacementPath'" }
+    $replacementAt = [DateTime]::UtcNow.AddDays(-1)
+    $replacementText = $replacementAt.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    _SetBinDeletionTime -RecordPath $replacementBin.RecordPath -DeletedAt $replacementAt
+    $replacementEntry.'deleted-at' = $replacementText
+    _AiTrash-WriteManifest -Entries $entries
+
+    $purgeOutput = if ($purge -eq 'cleanup') {
+        & pwsh -NoProfile -NonInteractive -File "$RepoDir\windows\ai-trash-cleanup.ps1" -DaysOld 30 2>&1
+    } else {
+        _AiTrash @('empty', '--force', '--older-than', '30')
+    }
+    $remaining = @(_ReadTestManifest | Where-Object { $_.'original-path' -ieq $replacementPath })
+    $payloadKept = [IO.File]::Exists($replacementBin.Path) -and
+        [IO.File]::ReadAllText($replacementBin.Path) -ceq 'replacement contents'
+    $recordKept = [IO.File]::Exists($replacementBin.RecordPath)
+    if ($LASTEXITCODE -eq 0 -and $payloadKept -and $recordKept -and
+        $remaining.Count -eq 1 -and $remaining[0].'deleted-at' -eq $replacementText) {
+        _Pass "${purge}: removed only the stale entry and kept the replacement contents and record"
+    } else {
+        $remainingDates = ($remaining | ForEach-Object { $_.'deleted-at' }) -join ', '
+        _Fail "${purge}: expected only the replacement to remain. Contents kept: $payloadKept. Record kept: $recordKept. Manifest dates: $remainingDates. Output: $purgeOutput"
+    }
+}
+
+_Section 'ai-trash CLI: list drops competing same-second entries and restore keeps the right copy'
+$sameSecondPath = Join-Path $WorkDir 'same-second.txt'
+'same-second contents' | Set-Content -LiteralPath $sameSecondPath -NoNewline
+Remove-Item -LiteralPath $sameSecondPath
+$sameSecondBin = _FindInBin -OriginalPath $sameSecondPath
+$entries = @(_ReadTestManifest)
+$sameSecondEntry = $entries | Where-Object { $_.'original-path' -ieq $sameSecondPath }
+if (-not $sameSecondBin -or -not $sameSecondEntry) { throw "list: could not recycle the fixture at '$sameSecondPath'" }
+$recordBytes = [IO.File]::ReadAllBytes($sameSecondBin.RecordPath)
+$sameSecondAt = [DateTime]::FromFileTimeUtc([BitConverter]::ToInt64($recordBytes, 16))
+$sameSecondEntry.'deleted-at' = $sameSecondAt.ToString('yyyy-MM-ddTHH:mm:ssZ')
+$staleLegacy = $sameSecondEntry | Select-Object *
+$staleLegacy.PSObject.Properties.Remove('recycle-name')
+$staleNamed = $sameSecondEntry | Select-Object *
+$otherName = [IO.Path]::GetFileName($recentBin.Path)
+$staleNamed | Add-Member -NotePropertyName 'recycle-name' -NotePropertyValue $otherName -Force
+_AiTrash-WriteManifest -Entries ($entries + @($staleLegacy, $staleNamed))
+
+$listOutput = (_AiTrash @('list')) -join "`n"
+$sameSecondRemaining = @(_ReadTestManifest | Where-Object { $_.'original-path' -ieq $sameSecondPath })
+$remainingName = if ($sameSecondRemaining.Count -eq 1) { $sameSecondRemaining[0].PSObject.Properties['recycle-name'] }
+if ($LASTEXITCODE -eq 0 -and $remainingName -and $remainingName.Value -ceq [IO.Path]::GetFileName($sameSecondBin.Path)) {
+    _Pass 'list: kept the named same-second item and dropped both stale entries'
+} else {
+    _Fail "list: expected one matching same-second entry, found $($sameSecondRemaining.Count). Output: $listOutput"
+}
+
+$restoreOutput = (_AiTrash @('restore', 'same-second.txt')) -join "`n"
+if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($sameSecondPath) -and
+    [IO.File]::ReadAllText($sameSecondPath) -ceq 'same-second contents') {
+    _Pass 'restore: restored the contents of the tracked same-second item'
+} else { _Fail "restore: could not recover the tracked same-second contents. Output: $restoreOutput" }
 
 _Section "rm_wrapper: _AiTrash-IsAiProcess — detects TERM_PROGRAM=cursor"
 $savedTP = $env:TERM_PROGRAM
