@@ -1108,7 +1108,7 @@ $postNewEntry = @(_ReadTestManifest) | Where-Object { $_.'original-path' -ieq $a
 if ($postNewEntry) { _Pass "cleanup recent: recent entry preserved after cleanup" }
 else { _Fail "cleanup recent: recent entry was incorrectly purged" }
 
-foreach ($purge in @('cleanup', 'empty --older-than')) {
+foreach ($purge in @('cleanup', 'legacy cleanup', 'empty --older-than')) {
     _Section "${purge}: preserves a newer deletion after the old copy is gone"
     $replacementPath = Join-Path $WorkDir "$($purge.Split(' ')[0])-replacement.txt"
     'old contents' | Set-Content -LiteralPath $replacementPath -NoNewline
@@ -1121,6 +1121,7 @@ foreach ($purge in @('cleanup', 'empty --older-than')) {
     $expiredText = $expiredAt.ToString('yyyy-MM-ddTHH:mm:ssZ')
     _SetBinDeletionTime -RecordPath $oldBin.RecordPath -DeletedAt $expiredAt
     $oldEntry.'deleted-at' = $expiredText
+    if ($purge -eq 'legacy cleanup') { $oldEntry.PSObject.Properties.Remove('recycle-name') }
     _AiTrash-WriteManifest -Entries $entries
 
     # Simulate the old item being removed outside ai-trash, leaving its manifest entry.
@@ -1137,9 +1138,10 @@ foreach ($purge in @('cleanup', 'empty --older-than')) {
     $replacementText = $replacementAt.ToString('yyyy-MM-ddTHH:mm:ssZ')
     _SetBinDeletionTime -RecordPath $replacementBin.RecordPath -DeletedAt $replacementAt
     $replacementEntry.'deleted-at' = $replacementText
+    if ($purge -eq 'legacy cleanup') { $replacementEntry.PSObject.Properties.Remove('recycle-name') }
     _AiTrash-WriteManifest -Entries $entries
 
-    $purgeOutput = if ($purge -eq 'cleanup') {
+    $purgeOutput = if ($purge -like '*cleanup') {
         & pwsh -NoProfile -NonInteractive -File "$RepoDir\windows\ai-trash-cleanup.ps1" -DaysOld 30 2>&1
     } else {
         _AiTrash @('empty', '--force', '--older-than', '30')

@@ -143,6 +143,8 @@ On Windows, metadata is stored in a JSON manifest instead:
 Get-Content "$env:USERPROFILE\.config\ai-trash\manifest.json" | ConvertFrom-Json
 ```
 
+Windows gives each recycled item its own filename. The manifest stores it as `recycle-name` so deleting the same path again cannot substitute a newer copy. For older entries without that field, ai-trash requires a unique match on the original path and deletion time to the second. If the times differ or the match is ambiguous, ai-trash leaves the item in the Recycle Bin. You can still restore it in Explorer.
+
 ### Customising
 
 The config file at `~/.config/ai-trash/config.sh` (installed automatically) controls the protection mode and which AI tools are recognised. It's well-commented — open it and everything is explained inline.

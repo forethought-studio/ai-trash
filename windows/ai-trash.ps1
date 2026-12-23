@@ -135,7 +135,7 @@ function Cmd-List {
     $goneEntries  = [System.Collections.Generic.List[object]]::new()
 
     foreach ($entry in $manifest) {
-        if ($null -ne (_FindInRecycleBin -OriginalPath $entry.'original-path')) {
+        if ($null -ne (_FindInRecycleBin -Entry $entry -Manifest $manifest)) {
             $validEntries.Add($entry)
         } else {
             $goneEntries.Add($entry)
@@ -226,7 +226,7 @@ function Cmd-Restore {
     if ($matches_.Count -gt 0) {
         $entry    = $matches_[0]
         $origPath = $entry.'original-path'
-        $binItem  = _FindInRecycleBin -OriginalPath $origPath -DeletedAt $entry.'deleted-at'
+        $binItem  = _FindInRecycleBin -Entry $entry -Manifest $manifest
 
         if ($null -ne $binItem) {
             if (Test-Path -LiteralPath $origPath) {
@@ -339,7 +339,7 @@ function Cmd-Empty {
 
     # Delete manifest (Recycle Bin) entries.
     foreach ($entry in $toDelete) {
-        $binItem = _FindInRecycleBin -OriginalPath $entry.'original-path' -DeletedAt $entry.'deleted-at'
+        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
         if ($null -ne $binItem) {
             try {
                 $rFile = $binItem.Path

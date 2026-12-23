@@ -3,29 +3,53 @@
 # Dot-sourced by ai-trash.ps1 and ai-trash-cleanup.ps1.
 # DO NOT dot-source from a PowerShell profile — use rm_wrapper.ps1 for that.
 
-# Finds the Recycle Bin item whose stored original path matches OriginalPath.
-# When DeletedAt is provided and the same path was deleted more than once, returns
-# the copy whose deletion time is closest to it.
+# Finds the Recycle Bin item belonging to a manifest entry.
+# Rows without a recycle-name need a unique match at the recorded UTC second.
 # Returns [PSCustomObject]@{ Path = <$R file> }, or $null if not found.
 function _FindInRecycleBin {
-    param([string]$OriginalPath, [string]$DeletedAt = '')
-    $paths = @(_RecycleBinPaths -OriginalPath $OriginalPath)
+    param($Entry, [object[]]$Manifest)
+    $paths = @(_RecycleBinPaths -OriginalPath $Entry.'original-path')
     if ($paths.Count -eq 0) { return $null }
 
-    $wanted = [DateTimeOffset]::MinValue
-    $dated  = [DateTimeOffset]::TryParse($DeletedAt, [Globalization.CultureInfo]::InvariantCulture,
-                                         [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$wanted)
-    if ($paths.Count -eq 1 -or -not $dated) { return [PSCustomObject]@{ Path = $paths[0] } }
-
-    $best      = $paths[0]
-    $bestDelta = [double]::MaxValue
-    foreach ($path in $paths) {
-        try {
-            $delta = [Math]::Abs(((_DeletedAtUtc -RFilePath $path) - $wanted.UtcDateTime).TotalSeconds)
-            if ($delta -lt $bestDelta) { $best = $path; $bestDelta = $delta }
-        } catch { Write-Warning "ai-trash: could not read when '$path' was deleted: $_" }
+    $name = $Entry.PSObject.Properties['recycle-name']
+    if ($name) {
+        if ($name.Value -isnot [string] -or $name.Value.Length -le 2 -or
+            -not $name.Value.StartsWith('$R', [StringComparison]::Ordinal)) { return $null }
+        foreach ($path in $paths) {
+            if ([string]::Equals([IO.Path]::GetFileName($path), $name.Value, [StringComparison]::Ordinal) -and
+                (Test-Path -LiteralPath $path)) { return [PSCustomObject]@{ Path = $path } }
+        }
+        return $null
     }
-    return [PSCustomObject]@{ Path = $best }
+
+    # Both manifest readers normalize deleted-at to the old wrapper's UTC format.
+    # A legacy row must be the only claimant on either side of the match.
+    $wanted = $Entry.'deleted-at'
+    if ($wanted -isnot [string] -or -not $wanted) { return $null }
+    $samePath = @($Manifest | Where-Object { $_.'original-path' -ieq $Entry.'original-path' })
+    $legacyClaims = @($samePath | Where-Object {
+        -not $_.PSObject.Properties['recycle-name'] -and $_.'deleted-at' -eq $wanted
+    })
+    if ($legacyClaims.Count -ne 1) { return $null }
+
+    $datedPaths = @(foreach ($path in $paths) {
+        try {
+            $deleted = _DeletedAtUtc -RFilePath $path
+            if ($deleted.ToString('yyyy-MM-ddTHH:mm:ssZ') -eq $wanted) { $path }
+        } catch {
+            Write-Warning "ai-trash: could not read when '$path' was deleted: $_"
+            return $null
+        }
+    })
+    if ($datedPaths.Count -ne 1 -or -not (Test-Path -LiteralPath $datedPaths[0])) { return $null }
+
+    $leaf = [IO.Path]::GetFileName($datedPaths[0])
+    foreach ($other in $samePath) {
+        $otherName = $other.PSObject.Properties['recycle-name']
+        if ($otherName -and $otherName.Value -is [string] -and
+            [string]::Equals($otherName.Value, $leaf, [StringComparison]::Ordinal)) { return $null }
+    }
+    return [PSCustomObject]@{ Path = $datedPaths[0] }
 }
 
 # Lists the $R file of every Recycle Bin item that was deleted from OriginalPath.

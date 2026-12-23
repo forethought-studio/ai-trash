@@ -158,7 +158,8 @@ function _AiTrash-AddManifestEntry {
         [string]$DeletedAt,
         [string]$DeletedBy,
         [string]$DeletedByProcess,
-        [string]$OriginalSize
+        [string]$OriginalSize,
+        [string]$RecycleName
     )
     $entries = @(_AiTrash-ReadManifest)
     $entry   = [ordered]@{
@@ -167,6 +168,7 @@ function _AiTrash-AddManifestEntry {
         'deleted-by'         = $DeletedBy
         'deleted-by-process' = $DeletedByProcess
         'original-size'      = $OriginalSize
+        'recycle-name'       = $RecycleName
     }
     $entries += $entry
     _AiTrash-WriteManifest -Entries $entries
@@ -177,12 +179,13 @@ function _AiTrash-AddManifestEntry {
 function _AiTrash-RecycleItem {
     param([string]$Path)
 
-    if (-not ('AiTrash.RecycleBin' -as [type])) {
+    # A running session can still have the previous interop types loaded.
+    if (-not ('AiTrash.WindowsShell.RecycleBin' -as [type])) {
         Add-Type -ErrorAction Stop -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-namespace AiTrash
+namespace AiTrash.WindowsShell
 {
     // COM method order follows the Windows SDK's ShObjIdl_core.idl.
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -190,6 +193,7 @@ namespace AiTrash
     {
         void BindToHandler(IntPtr context, ref Guid handler, ref Guid iid, out ITransferSource source);
         void GetParent(out IShellItem parent);
+        [PreserveSig] int GetDisplayName(uint format, [MarshalAs(UnmanagedType.LPWStr)] out string name);
     }
 
     [ComImport, Guid("00ADB003-BDE9-45C6-8E29-D09F9353E108"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -206,6 +210,7 @@ namespace AiTrash
     public static class RecycleBin
     {
         private const uint TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80;
+        private const uint SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
         private static extern void SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out IShellItem item);
@@ -213,7 +218,7 @@ namespace AiTrash
         [DllImport("shell32.dll", ExactSpelling = true, PreserveSig = false)]
         private static extern void SHGetKnownFolderItem(ref Guid id, uint flags, IntPtr token, ref Guid iid, out IShellItem item);
 
-        public static void Move(string path)
+        public static int Move(string path, out string recycledPath)
         {
             IShellItem item = null, parent = null, bin = null, recycled = null;
             ITransferSource transfer = null;
@@ -234,6 +239,7 @@ namespace AiTrash
                 {
                     throw new COMException(String.Format("The Windows Shell returned 0x{0:X8}.", result), result);
                 }
+                return recycled.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out recycledPath);
             }
             finally
             {
@@ -248,7 +254,9 @@ namespace AiTrash
 }
 '@
     }
-    [AiTrash.RecycleBin]::Move($Path)
+    $recycledPath = $null
+    $nameResult = [AiTrash.WindowsShell.RecycleBin]::Move($Path, [ref]$recycledPath)
+    return @{ Path = $recycledPath; NameResult = $nameResult }
 }
 
 function _AiTrash-GetDeletingProcess {
@@ -421,7 +429,7 @@ function Remove-Item {
 
             $origSize = if ($item -is [System.IO.FileInfo]) { $item.Length.ToString() } else { '' }
             try {
-                _AiTrash-RecycleItem -Path $absPath
+                $recycled = _AiTrash-RecycleItem -Path $absPath
             } catch {
                 if ($isAi) {
                     $detail = $_.Exception.GetBaseException().Message
@@ -437,14 +445,25 @@ function Remove-Item {
                 continue
             }
 
-            if ($null -eq $deletedByProcess) { $deletedByProcess = _AiTrash-GetDeletingProcess }
             if ($hasVerbose) { Write-Host $f }
+            # A name lookup failure happens after recycling. Never retry the original path.
+            if ($recycled.NameResult -lt 0) {
+                Write-Warning ("Remove-Item: '$f' was sent to the Recycle Bin, but could not be tracked (Windows Shell 0x{0:X8})." -f $recycled.NameResult)
+                continue
+            }
+            $recycleName = [IO.Path]::GetFileName([string]$recycled.Path)
+            if (-not $recycleName -or -not $recycleName.StartsWith('$R', [StringComparison]::Ordinal) -or $recycleName.Length -le 2) {
+                Write-Warning "Remove-Item: '$f' was sent to the Recycle Bin, but the Windows Shell returned no usable item name ('$($recycled.Path)')."
+                continue
+            }
+            if ($null -eq $deletedByProcess) { $deletedByProcess = _AiTrash-GetDeletingProcess }
             _AiTrash-AddManifestEntry `
                 -OriginalPath     $absPath `
                 -DeletedAt        (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') `
                 -DeletedBy        $env:USERNAME `
                 -DeletedByProcess $deletedByProcess `
-                -OriginalSize     $origSize
+                -OriginalSize     $origSize `
+                -RecycleName      $recycleName
         }
     }
 }

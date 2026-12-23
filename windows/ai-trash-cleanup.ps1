@@ -72,7 +72,7 @@ foreach ($entry in $manifest) {
     } catch { }
 
     if ($old) {
-        $binItem = _FindInRecycleBin -OriginalPath $entry.'original-path' -DeletedAt $entry.'deleted-at'
+        $binItem = _FindInRecycleBin -Entry $entry -Manifest $manifest
         if ($null -ne $binItem) {
             try {
                 $rFile = $binItem.Path
