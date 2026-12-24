@@ -582,7 +582,7 @@ cmd_bypass_patterns() {
       [[ -z "$pattern" ]] && continue
       found=false
       for disabled in "${DISABLE_BUILTIN_BYPASS_PATTERNS[@]:-}"; do
-        if [[ "$pattern" == "$disabled" ]]; then found=true; break; fi
+        if _ait_disable_entry_names_pattern "$pattern" "$disabled"; then found=true; break; fi
       done
       if [[ "$found" == true ]]; then
         printf '  %-56s [disabled by your config]\n' "$pattern"
@@ -609,7 +609,7 @@ cmd_bypass_patterns() {
     [[ -z "$disabled" ]] && continue
     found=false
     for pattern in "${_BUILTIN_BYPASS_PATTERNS[@]:-}"; do
-      if [[ "$pattern" == "$disabled" ]]; then found=true; break; fi
+      if _ait_disable_entry_names_pattern "$pattern" "$disabled"; then found=true; break; fi
     done
     [[ "$found" == false ]] && orphans+=("$disabled")
   done

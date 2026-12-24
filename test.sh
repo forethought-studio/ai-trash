@@ -152,7 +152,7 @@ _set_mode() {
 # Strings the shipped config template quotes inside a commented DISABLE_BUILTIN_*
 # example, e.g.
 #     #   DISABLE_BUILTIN_BYPASS_PATTERNS=(
-#     #     "/node_modules/"
+#     #     "/node_modules(/|$)"
 #     #   )
 # Both disable lists match by EXACT string, so those quoted strings are
 # copy-paste instructions rather than illustrations: one that no longer names a
@@ -4316,10 +4316,7 @@ _set_mode selective
 echo 'DISABLE_BUILTIN_BYPASS_PATTERNS=("/node_modules/")' >> "$TEST_CONF_DIR/config.sh"
 nm_dir="$WORK_DIR/dis-proj/node_modules/left-pad"
 mkdir -p "$nm_dir"
-# A file INSIDE node_modules, not the directory: the shipped pattern is
-# "/node_modules/" with no (/|$) alternation, so it matches contained paths
-# only. Deleting the directory itself never matched it and would make this
-# test pass without the disable list doing anything.
+# A file INSIDE node_modules; deleting the folder itself is covered below.
 nm_file="$nm_dir/index.js"
 echo "module" > "$nm_file"
 before_count=$(_trash_count)
@@ -4333,6 +4330,82 @@ else
   _fail "builtin bypass: node_modules file still exists"
 fi
 /bin/rm -rf "$WORK_DIR/dis-proj"
+
+_ai_trash empty --force >/dev/null 2>&1
+
+_section "builtin bypass: deleting a regenerated folder ITSELF bypasses, not only its contents"
+# `rm -rf node_modules` names the folder, with no trailing slash. A pattern
+# ending in a bare "/" matches only paths inside it, so the whole tree went to
+# the trash: the most common way these folders are ever deleted.
+_set_mode selective
+for self_rel in node_modules DerivedData ms-playwright vendor/bundle \
+                Library/Caches/CocoaPods .pyenv/shims; do
+  self_dir="$WORK_DIR/self-proj/$self_rel"
+  mkdir -p "$self_dir/pkg"
+  echo "generated" > "$self_dir/pkg/file"
+  before_count=$(_trash_count)
+  _rm -rf "$self_dir"
+  after_count=$(_trash_count)
+  if [[ -e "$self_dir" ]]; then
+    _fail "builtin bypass: folder $self_rel still exists"
+  elif [[ "$after_count" -eq "$before_count" ]]; then
+    _pass "builtin bypass: folder $self_rel itself permanently deleted"
+  else
+    _fail "builtin bypass: folder $self_rel itself went to trash ($before_count -> $after_count)"
+  fi
+done
+
+# Negative control: names that merely start with a shipped one are user work.
+for self_rel in node_modules_notes DerivedDataReport vendor/bundled; do
+  self_dir="$WORK_DIR/self-proj/$self_rel"
+  mkdir -p "$self_dir"
+  echo "user work" > "$self_dir/file"
+  before_count=$(_trash_count)
+  _rm -rf "$self_dir"
+  after_count=$(_trash_count)
+  if [[ ! -e "$self_dir" ]] && [[ "$after_count" -gt "$before_count" ]]; then
+    _pass "builtin bypass: control, look-alike folder $self_rel still went to trash"
+  else
+    _fail "builtin bypass: control, look-alike folder $self_rel not recoverable ($before_count -> $after_count)"
+  fi
+done
+
+_section "builtin bypass: both spellings of a folder default turn it off"
+# Configs in the field hold "/node_modules/", the spelling shipped through
+# v1.6.29. It must keep protecting the folder, or an upgrade would start
+# permanently deleting what the user asked to keep.
+for self_off in '/node_modules/' '/node_modules(/|$)'; do
+  _set_mode selective
+  printf "DISABLE_BUILTIN_BYPASS_PATTERNS=('%s')\n" "$self_off" >> "$TEST_CONF_DIR/config.sh"
+  self_dir="$WORK_DIR/self-proj/node_modules"
+  mkdir -p "$self_dir"
+  echo "module" > "$self_dir/index.js"
+  before_count=$(_trash_count)
+  _rm -rf "$self_dir"
+  after_count=$(_trash_count)
+  self_out=$(_ai_trash bypass-patterns)
+  if [[ -e "$self_dir" ]] || [[ "$after_count" -le "$before_count" ]]; then
+    _fail "builtin bypass: opt-out '$self_off' ignored ($before_count -> $after_count)"
+  elif ! _reported_disabled "$self_out" '/node_modules(/|$)' || grep -q 'matching no builtin' <<< "$self_out"; then
+    _fail "builtin bypass: opt-out '$self_off' works but bypass-patterns misreports it: $self_out"
+  else
+    _pass "builtin bypass: opt-out '$self_off' keeps the folder recoverable and is reported"
+  fi
+done
+/bin/rm -rf "$WORK_DIR/self-proj"
+
+_section "builtin bypass: no shipped folder pattern ends in a bare slash"
+# Only the OS temp roots (anchored with ^) may: nobody deletes those folders
+# themselves. Everything else must end in (/|$) to cover the folder too.
+self_list=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="" bash "$REPO_DIR/ai-trash" bypass-patterns)
+self_bad=$(grep '/$' <<< "$self_list" | { grep -v '^  ^' || true; })
+if ! grep -qF '__pycache__(/|$)' <<< "$self_list" || ! grep -q '^  ^/private/tmp/$' <<< "$self_list"; then
+  _fail "builtin bypass: could not read the shipped list, got: $self_list"
+elif [[ -n "$self_bad" ]]; then
+  _fail "builtin bypass: pattern ends in '/', so deleting the folder itself is trashed; end it in (/|\$): $self_bad"
+else
+  _pass "builtin bypass: every shipped folder pattern covers the folder itself"
+fi
 
 _ai_trash empty --force >/dev/null 2>&1
 
@@ -4360,7 +4433,7 @@ fi
 _ai_trash empty --force >/dev/null 2>&1
 
 _section "builtin bypass: disable list is an exact string, not a substring"
-# "node_modules" is a substring of the builtin "/node_modules/". Matching
+# "node_modules" is a substring of the builtin "/node_modules(/|$)". Matching
 # loosely would silently switch off patterns the user never named, and every
 # bypass is a PERMANENT delete, so the failure direction matters.
 _set_mode selective
@@ -4608,7 +4681,7 @@ grep -qF '/not-a-shipped-builtin-canary/' <<< "$ctrlq_out" \
   || { ctrlq_ok=false; ctrlq_why="$ctrlq_why; the offending string was not named"; }
 # The real builtin next to it must still come back disabled, or the control
 # would pass by flagging everything, which proves nothing about the template.
-_reported_disabled "$ctrlq_out" '/node_modules/' \
+_reported_disabled "$ctrlq_out" '/node_modules(/|$)' \
   || { ctrlq_ok=false; ctrlq_why="$ctrlq_why; a real builtin was not reported as disabled"; }
 if [[ "$ctrlq_ok" == true ]]; then
   _pass "builtin bypass: control, a non-builtin opt-out string is reported while a real one is honoured"
@@ -4629,7 +4702,7 @@ bp_ok=true
 bp_why=""
 grep -q 'Builtin patterns ([0-9]* shipped' <<< "$bp_out" || { bp_ok=false; bp_why="no builtin header"; }
 grep -qF '/\.git/index\.lock$' <<< "$bp_out" || { bp_ok=false; bp_why="index.lock builtin not listed"; }
-grep -q 'disabled by your config' < <(grep -F '/node_modules/' <<< "$bp_out") || { bp_ok=false; bp_why="disabled builtin not flagged"; }
+grep -q 'disabled by your config' < <(grep -F '/node_modules(/|$)' <<< "$bp_out") || { bp_ok=false; bp_why="disabled builtin not flagged"; }
 grep -qF '/my-own-junk/' <<< "$bp_out" || { bp_ok=false; bp_why="user addition not listed"; }
 if [[ "$bp_ok" == true ]]; then
   _pass "bypass-patterns: listed builtins, flagged the disabled one, listed user additions"

@@ -232,7 +232,7 @@ BYPASS_TRASH_PATTERNS=(
 # Example - keep node_modules, .DS_Store, and Claude Code's per-Bash-call
 # .git snapshots recoverable:
 #   DISABLE_BUILTIN_BYPASS_PATTERNS=(
-#     "/node_modules/"
+#     "/node_modules(/|$)"
 #     "\.DS_Store$"
 #     "/\.git/(.*/)?\.claude-bash-pre-[0-9a-f-]+\.snapshot$"
 #   )
