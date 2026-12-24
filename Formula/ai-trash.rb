@@ -1,8 +1,8 @@
 class AiTrash < Formula
   desc "Transparent rm/rmdir replacement that routes files to a recoverable trash"
   homepage "https://github.com/forethought-studio/ai-trash"
-  url "https://github.com/forethought-studio/ai-trash/archive/refs/tags/v1.6.29.tar.gz"
-  sha256 "094cd085587a5210713d13307880075ca7d8a61cd52974b8db09a0831e02199a"
+  url "https://github.com/forethought-studio/ai-trash/archive/refs/tags/v1.6.30.tar.gz"
+  sha256 "11c11eaf86a5aefb205bb5a892d0519d89f939bea7756f26fb9927a24d519467"
   license "MIT"
 
   # macOS only — relies on xattr, launchctl, and macOS Trash conventions
